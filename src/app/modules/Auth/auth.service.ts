@@ -47,11 +47,21 @@ const deleteOTPFromRedis = async (email: string): Promise<void> => {
 // MAX_OTP_FAILURES wrong tries the code is destroyed and a new one has to be requested. This is
 // counted per email address, so it also holds when the guesses come from many IP addresses.
 const MAX_OTP_FAILURES = 5;
+const REDIS_FAST_MS = 1500;
+
+// ioredis queues commands forever while Redis is unreachable (maxRetriesPerRequest is null for
+// BullMQ), which would hang a best-effort call. Give up after REDIS_FAST_MS instead.
+const redisFast = <T>(p: Promise<T>): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, rej) => setTimeout(() => rej(new Error("redis timeout")), REDIS_FAST_MS)),
+  ]);
+
 const otpFailKey = (email: string) => `otp_fail:${email}`;
 
 const tooManyOtpFailures = async (email: string): Promise<boolean> => {
   try {
-    const n = Number(await redisClient.get(otpFailKey(email)));
+    const n = Number(await redisFast(redisClient.get(otpFailKey(email))));
     return n >= MAX_OTP_FAILURES;
   } catch {
     return false; // Redis down: the code itself cannot be read either, so nothing to protect
@@ -60,8 +70,8 @@ const tooManyOtpFailures = async (email: string): Promise<boolean> => {
 
 const recordOtpFailure = async (email: string): Promise<void> => {
   try {
-    const n = await redisClient.incr(otpFailKey(email));
-    if (n === 1) await redisClient.expire(otpFailKey(email), 300);
+    const n = await redisFast(redisClient.incr(otpFailKey(email)));
+    if (n === 1) await redisFast(redisClient.expire(otpFailKey(email), 300));
     if (n >= MAX_OTP_FAILURES) await deleteOTPFromRedis(email);
   } catch {
     // best effort
@@ -70,7 +80,7 @@ const recordOtpFailure = async (email: string): Promise<void> => {
 
 const clearOtpFailures = async (email: string): Promise<void> => {
   try {
-    await redisClient.del(otpFailKey(email));
+    await redisFast(redisClient.del(otpFailKey(email)));
   } catch {
     // best effort
   }
@@ -86,7 +96,7 @@ const loginFailKey = (email: string) => `login_fail:${email.toLowerCase()}`;
 
 const loginLocked = async (email: string): Promise<boolean> => {
   try {
-    return Number(await redisClient.get(loginFailKey(email))) >= MAX_LOGIN_FAILURES;
+    return Number(await redisFast(redisClient.get(loginFailKey(email)))) >= MAX_LOGIN_FAILURES;
   } catch {
     return false;
   }
@@ -94,8 +104,8 @@ const loginLocked = async (email: string): Promise<boolean> => {
 
 const recordLoginFailure = async (email: string): Promise<void> => {
   try {
-    const n = await redisClient.incr(loginFailKey(email));
-    if (n === 1) await redisClient.expire(loginFailKey(email), LOGIN_LOCK_SECONDS);
+    const n = await redisFast(redisClient.incr(loginFailKey(email)));
+    if (n === 1) await redisFast(redisClient.expire(loginFailKey(email), LOGIN_LOCK_SECONDS));
   } catch {
     // best effort
   }
@@ -103,7 +113,7 @@ const recordLoginFailure = async (email: string): Promise<void> => {
 
 const clearLoginFailures = async (email: string): Promise<void> => {
   try {
-    await redisClient.del(loginFailKey(email));
+    await redisFast(redisClient.del(loginFailKey(email)));
   } catch {
     // best effort
   }
