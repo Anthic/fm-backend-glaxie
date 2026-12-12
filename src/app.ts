@@ -117,7 +117,10 @@ try {
 
 // Setup API routes
 app.use("/api/v1", router);
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
+// The API reference lists every route, so it is only served while developing.
+if (process.env.NODE_ENV !== "production") {
+  app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
+}
 // health check
 app.get("/health", async (req, res) => {
   try {

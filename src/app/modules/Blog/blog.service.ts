@@ -11,6 +11,7 @@ import {
   MAX_COVER_BYTES,
   isAudioType,
   isCoverType,
+  isPdfType,
   isVideoType,
 } from "./blog.upload";
 
@@ -107,11 +108,15 @@ const assertFiles = (files: IBlogFiles | undefined, mediaType: BlogMediaType) =>
   if (files?.media) {
     const audio = isAudioType(files.media.mimetype);
     const video = isVideoType(files.media.mimetype);
+    const pdf = isPdfType(files.media.mimetype);
     if (mediaType === "AUDIO" && !audio) {
       throw new ApiError(httpStatus.BAD_REQUEST, "This post is an audio post, so the file must be an audio file");
     }
     if (mediaType === "VIDEO" && !video) {
       throw new ApiError(httpStatus.BAD_REQUEST, "This post is a video post, so the file must be a video file");
+    }
+    if (mediaType === "PDF" && !pdf) {
+      throw new ApiError(httpStatus.BAD_REQUEST, "This post is a PDF post, so the file must be a PDF file");
     }
   }
 };

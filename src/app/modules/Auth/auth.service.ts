@@ -78,6 +78,40 @@ const clearOtpFailures = async (email: string): Promise<void> => {
 
 const TOO_MANY_ATTEMPTS = "Too many wrong codes. Please request a new code.";
 
+// Wrong passwords are counted per account as well as per IP (the route limiter), so guesses spread
+// over many IP addresses still run into a lock. Best effort: if Redis is down, login keeps working.
+const MAX_LOGIN_FAILURES = 10;
+const LOGIN_LOCK_SECONDS = 15 * 60;
+const loginFailKey = (email: string) => `login_fail:${email.toLowerCase()}`;
+
+const loginLocked = async (email: string): Promise<boolean> => {
+  try {
+    return Number(await redisClient.get(loginFailKey(email))) >= MAX_LOGIN_FAILURES;
+  } catch {
+    return false;
+  }
+};
+
+const recordLoginFailure = async (email: string): Promise<void> => {
+  try {
+    const n = await redisClient.incr(loginFailKey(email));
+    if (n === 1) await redisClient.expire(loginFailKey(email), LOGIN_LOCK_SECONDS);
+  } catch {
+    // best effort
+  }
+};
+
+const clearLoginFailures = async (email: string): Promise<void> => {
+  try {
+    await redisClient.del(loginFailKey(email));
+  } catch {
+    // best effort
+  }
+};
+
+const TOO_MANY_LOGINS = "Too many failed sign-in attempts. Please try again in 15 minutes.";
+
+
 // ── AUTH SERVICES ─────────────────────────────────────────────
 
 const verifyUserByOTP = async (email: string, otp: string,meta?: { ip?: string; userAgent?: string }) => {
@@ -227,6 +261,10 @@ const loginUser = async (
   password: string,
   meta?: { ip?: string; userAgent?: string }
 ) => {
+  if (await loginLocked(email)) {
+    throw new ApiError(httpStatus.TOO_MANY_REQUESTS, TOO_MANY_LOGINS);
+  }
+
   const userData = await AuthRepository.findUserByEmail(email);
 
   if (!userData) {
@@ -244,6 +282,7 @@ const loginUser = async (
   const isCorrectPassword = await comparePassword(password, userData.password);
 
    if (!isCorrectPassword) {
+    await recordLoginFailure(email);
     await AuthRepository.createAuditLog({
       userId: userData.id,
       action: "LOGIN_FAILED_INVALID_PASSWORD",
@@ -252,6 +291,8 @@ const loginUser = async (
     });
     throw new ApiError(httpStatus.UNAUTHORIZED, "Invalid email or password.");
   }
+
+  await clearLoginFailures(email);
 
   if (userData.isVerified === false) {
     const randomOtp = generateSecureOTP();

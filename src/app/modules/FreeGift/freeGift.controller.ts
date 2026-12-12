@@ -6,13 +6,27 @@ import { FreeGiftService } from "./freeGift.service";
 import { FreeGiftValidation } from "./freeGift.validation";
 
 const signup = catchAsync(async (req: Request, res: Response) => {
-  await FreeGiftService.signup(req.body);
+  const result = await FreeGiftService.signup(req.body);
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
-    message: "Thank you for signing up",
+    message: "Please check your email to confirm",
     data: null,
   });
+  // After the answer is on its way, so the form never waits for the mail server.
+  void FreeGiftService.sendConfirmation(result);
+});
+
+const confirm = catchAsync(async (req: Request, res: Response) => {
+  const { id, firstName, newlyConfirmed } = await FreeGiftService.confirm(req.body.token);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Email confirmed",
+    data: { firstName },
+  });
+  // The gift goes out now that the address is confirmed. Never twice: sendOne guards that.
+  if (newlyConfirmed) void FreeGiftService.sendAutomatically(id);
 });
 
 const getAdminList = catchAsync(async (req: Request, res: Response) => {
@@ -66,4 +80,4 @@ const sendMany = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const FreeGiftController = { signup, exportCsv, getAdminList, getSummary, sendOne, sendMany };
+export const FreeGiftController = { signup, confirm, exportCsv, getAdminList, getSummary, sendOne, sendMany };

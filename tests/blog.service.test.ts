@@ -154,6 +154,28 @@ describe("Blog service", () => {
     expect(fileUploadToS3).not.toHaveBeenCalled();
   });
 
+  it("creates a PDF post with an uploaded PDF", async () => {
+    db.findUnique.mockResolvedValue(null);
+    db.create.mockImplementation(async ({ data }: any) => row({ ...data }));
+    await BlogService.createBlogPost(
+      { title: "Handout", description: "Hello", mediaType: "PDF" } as any,
+      { media: file("application/pdf") }
+    );
+    expect(fileUploadToS3).toHaveBeenCalledTimes(1);
+    expect(db.create.mock.calls[0][0].data.mediaType).toBe("PDF");
+    expect(db.create.mock.calls[0][0].data.mediaUrl).toContain("blog/media");
+  });
+
+  it("refuses an audio file on a PDF post and a PDF on a video post", async () => {
+    await expect(
+      BlogService.createBlogPost({ title: "T", description: "D", mediaType: "PDF" } as any, { media: file("audio/mpeg") })
+    ).rejects.toThrow(/PDF/);
+    await expect(
+      BlogService.createBlogPost({ title: "T", description: "D", mediaType: "VIDEO" } as any, { media: file("application/pdf") })
+    ).rejects.toThrow(/video/i);
+    expect(fileUploadToS3).not.toHaveBeenCalled();
+  });
+
   it("refuses a cover that is not a picture or is too large", async () => {
     await expect(
       BlogService.createBlogPost({ title: "T", description: "D", mediaType: "AUDIO" } as any, {

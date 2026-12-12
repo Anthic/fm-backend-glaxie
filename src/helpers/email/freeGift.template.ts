@@ -31,3 +31,29 @@ export const freeGiftTemplate = (firstName: string, url: string) => `<!DOCTYPE h
   </div>
 </body>
 </html>`;
+
+
+export const freeGiftConfirmSubject = "Please confirm your email for your free gifts";
+
+export const freeGiftConfirmText = (firstName: string, url: string) =>
+  `Hello ${firstName},\n\nThank you for asking for your two free gifts. Please confirm your email address by opening this link:\n\n${url}\n\nAs soon as you confirm, your gifts are sent to you. The link works for 7 days. If you did not ask for this, you can ignore this email and nothing will happen.\n\nWith love,\nGalexis`;
+
+export const freeGiftConfirmTemplate = (firstName: string, url: string) => `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${escapeHtml(freeGiftConfirmSubject)}</title></head>
+<body style="margin:0;padding:0;background:#f5f0fa;font-family:Georgia,'Times New Roman',serif;color:#2a1b3d;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f0fa;padding:24px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border-radius:12px;padding:32px 28px;">
+        <tr><td>
+          <p style="font-size:17px;margin:0 0 14px;">Hello ${escapeHtml(firstName)},</p>
+          <p style="font-size:16px;line-height:1.6;margin:0 0 20px;">Thank you for asking for your two free gifts. Please confirm your email address and they will be sent to you right away.</p>
+          <p style="margin:0 0 22px;text-align:center;"><a href="${escapeHtml(url)}" style="display:inline-block;background:#7e22ce;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-size:16px;font-weight:600;">Confirm my email</a></p>
+          <p style="font-size:14px;line-height:1.6;margin:0 0 8px;color:#6b5b7e;">The link works for 7 days. If you did not ask for this, you can ignore this email and nothing will happen.</p>
+          <p style="font-size:16px;margin:18px 0 0;">With love,<br>Galexis</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;

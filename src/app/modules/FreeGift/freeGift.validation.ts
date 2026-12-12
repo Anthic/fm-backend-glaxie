@@ -22,8 +22,12 @@ const signup = z
 
 const signupValidationSchema = z.object({ body: signup });
 
+const confirmValidationSchema = z.object({
+  body: z.object({ token: z.string().trim().regex(/^[a-f0-9]{64}$/, "This confirmation link is not valid") }).strip(),
+});
+
 const adminListQuerySchema = z.object({
-  status: z.enum(["all", "pending", "sent"]).default("pending"),
+  status: z.enum(["all", "pending", "sent", "unconfirmed"]).default("pending"),
   searchTerm: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(15),
@@ -44,6 +48,7 @@ const bulkSendValidationSchema = z.object({
 
 export const FreeGiftValidation = {
   signupValidationSchema,
+  confirmValidationSchema,
   adminListQuerySchema,
   bulkSendValidationSchema,
   MAX_BULK,

@@ -45,7 +45,7 @@ const createBlogPostValidationSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(200),
   subtitle: optionalText(200),
   description: z.string().trim().min(1, "Description is required").max(20000),
-  mediaType: z.enum(["AUDIO", "VIDEO"]).default("AUDIO"),
+  mediaType: z.enum(["AUDIO", "VIDEO", "PDF"]).default("AUDIO"),
   mediaUrl: mediaLink,
   duration: optionalText(20),
   publishedAt: dateString.optional(),
@@ -56,7 +56,7 @@ const updateBlogPostValidationSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   subtitle: optionalText(200),
   description: z.string().trim().min(1).max(20000).optional(),
-  mediaType: z.enum(["AUDIO", "VIDEO"]).optional(),
+  mediaType: z.enum(["AUDIO", "VIDEO", "PDF"]).optional(),
   mediaUrl: mediaLink,
   duration: optionalText(20),
   publishedAt: dateString.optional(),
@@ -68,13 +68,13 @@ const updateBlogPostValidationSchema = z.object({
 const publicListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(10000).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(50),
-  mediaType: z.enum(["AUDIO", "VIDEO"]).optional(),
+  mediaType: z.enum(["AUDIO", "VIDEO", "PDF"]).optional(),
 });
 
 const adminListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).max(10000).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(10),
-  mediaType: z.enum(["AUDIO", "VIDEO"]).optional(),
+  mediaType: z.enum(["AUDIO", "VIDEO", "PDF"]).optional(),
   searchTerm: z.string().trim().max(100).optional(),
 });
 

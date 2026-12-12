@@ -324,6 +324,7 @@ model OutboxEvent {
 enum BlogMediaType {
   AUDIO
   VIDEO
+  PDF
 }
 
 model BlogPost {
@@ -462,7 +463,13 @@ model FreeGiftSignup {
   sendingAt    DateTime?
   sendAttempts Int       @default(0)
   lastError    String?
+  // Double opt-in: the gift and the mailing list only follow once the person clicks the link in the
+  // confirmation email. Only a hash of the link's token is stored.
+  confirmedAt      DateTime?
+  confirmTokenHash String?   @unique
+  confirmSentAt    DateTime?
 
   @@index([sentAt, createdAt])
+  @@index([confirmedAt])
   @@map("free_gift_signups")
 }

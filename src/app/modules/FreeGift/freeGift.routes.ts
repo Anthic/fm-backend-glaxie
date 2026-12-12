@@ -16,6 +16,14 @@ router.post(
   FreeGiftController.signup
 );
 
+// Public: the link in the confirmation email (POST, so mail scanners that only open links cannot confirm).
+router.post(
+  "/confirm",
+  freeGiftLimiter,
+  validateRequest(FreeGiftValidation.confirmValidationSchema),
+  FreeGiftController.confirm
+);
+
 // Admin only.
 router.get("/admin", auth(UserRole.ADMIN), FreeGiftController.getAdminList);
 router.get("/admin/export", auth(UserRole.ADMIN), FreeGiftController.exportCsv);
