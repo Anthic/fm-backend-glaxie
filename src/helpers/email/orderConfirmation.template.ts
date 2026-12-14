@@ -4,11 +4,25 @@ export interface IOrderConfirmationItem {
   itemNumber?: string | null;
   quantity: number;
   unitPrice?: number;
+  /** The private download page of the item. Empty for private sessions: no link is shown then. */
+  deliveryUrl?: string | null;
+}
+
+/** Billing details typed at checkout. Only shown in the seller's copy. */
+export interface IOrderCustomerInfo {
+  name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  mailingList?: boolean;
+  comment?: string | null;
 }
 
 export interface IOrderConfirmationData {
   orderId: string;
   orderNumber?: number | string | null;
+  /** When the order was paid (ISO string or Date). Shown as "December 12, 2026". */
+  orderDate?: string | Date | null;
   customerName?: string | null;
   totalAmount: number;
   currency: string;
@@ -17,6 +31,8 @@ export interface IOrderConfirmationData {
   siteUrl?: string | null;
   /** True when the header picture is attached to the mail under HEADER_CID. */
   hasHeaderImage?: boolean;
+  /** Set for the copy that goes to the seller: adds the "Customer Information" block. */
+  customerInfo?: IOrderCustomerInfo | null;
 }
 
 const escapeHtml = (value: string) =>
@@ -43,17 +59,44 @@ const COLOR = {
 const HEADING_FONT = "'Cooper Black','Cooper','Fraunces',Georgia,serif";
 const BODY_FONT = "'DM Sans',Arial,Helvetica,sans-serif";
 
-const SETMORE_URL = "https://danielthehealer.setmore.com";
-const CONTACT_EMAIL = "daniel@danielthehealer.com";
+const CONTACT_EMAIL = "daniel@giniel.com";
+const CONTACT_NAME = "Daniel";
+// The client works in Florida, so the receipt date is the date there.
+const RECEIPT_TIME_ZONE = "America/New_York";
 
+/** "#15001". Plain digits with no thousands separator, as the client wrote it. */
 const formatOrderNumber = (data: IOrderConfirmationData) =>
   // Never invent a number: fall back to the order id if the number is missing.
-  data.orderNumber
-    ? Number(data.orderNumber).toLocaleString("en-US")
-    : data.orderId;
+  data.orderNumber ? `#${Number(data.orderNumber)}` : data.orderId;
+
+/** "December 12, 2026". Empty when the date is missing or not a date. */
+const formatOrderDate = (value?: string | Date | null) => {
+  if (!value) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: RECEIPT_TIME_ZONE,
+  }).format(date);
+};
 
 const lineTotal = (item: IOrderConfirmationItem, data: IOrderConfirmationData) =>
   roundMoney(item.unitPrice ? item.unitPrice * item.quantity : data.totalAmount).toFixed(2);
+
+/** Only real web links are made clickable; anything else a person typed is ignored. */
+const safeUrl = (value?: string | null) => {
+  const url = (value || "").trim();
+  return /^https?:\/\//i.test(url) ? url : "";
+};
+
+const itemLabel = (item: IOrderConfirmationItem) =>
+  `${item.itemNumber ? `#${item.itemNumber} \u2013 ` : ""}${item.title}`;
+
+const anyLinks = (data: IOrderConfirmationData) => data.items.some((item) => safeUrl(item.deliveryUrl));
+
+const ACCESS_NOTE = "To access your sound files, please click on the link below the title(s)";
 
 const logoBlock = (siteUrl?: string | null) => {
   const base = siteUrl && /^https?:\/\//i.test(siteUrl) ? siteUrl.replace(/\/+$/, "") : null;
@@ -67,21 +110,24 @@ export const HEADER_CID = "galexis-header";
 
 export const orderConfirmationTemplate = (data: IOrderConfirmationData) => {
   const orderNumber = formatOrderNumber(data);
+  const orderDate = formatOrderDate(data.orderDate);
 
   const itemRows = data.items
     .map((item) => {
-      const number = item.itemNumber
-        ? `<span style="display:inline-block;margin-right:8px;padding:2px 8px;border-radius:10px;background:${COLOR.badge};color:${COLOR.accent};font-size:12px;font-weight:bold;">${escapeHtml(
-            item.itemNumber
-          )}</span>`
+      const url = safeUrl(item.deliveryUrl);
+      const qty = ` <span style="color:${COLOR.muted};">x ${item.quantity}</span>`;
+      // A private session has no link: the line under the title is simply left out.
+      const linkLine = url
+        ? `<div style="margin-top:6px;font-size:14px;word-break:break-all;"><a href="${escapeHtml(
+            url
+          )}" style="color:${COLOR.accent};text-decoration:underline;">${escapeHtml(url)}</a></div>`
         : "";
-      const qty = item.quantity > 1 ? ` <span style="color:${COLOR.muted};">x ${item.quantity}</span>` : "";
 
       return `<tr>
-        <td style="padding:14px 0;border-bottom:1px solid ${COLOR.border};font-family:${BODY_FONT};font-size:15px;line-height:1.5;color:${COLOR.text};">${number}${escapeHtml(
-          item.title
-        )}${qty}</td>
-        <td align="right" style="padding:14px 0 14px 16px;border-bottom:1px solid ${COLOR.border};font-family:${BODY_FONT};font-size:15px;color:${COLOR.accent};white-space:nowrap;">${escapeHtml(
+        <td style="padding:14px 0;border-bottom:1px solid ${COLOR.border};font-family:${BODY_FONT};font-size:15px;line-height:1.5;color:${COLOR.text};"><strong style="font-weight:bold;">${escapeHtml(
+          itemLabel(item)
+        )}</strong>${qty}${linkLine}</td>
+        <td align="right" valign="top" style="padding:14px 0 14px 16px;border-bottom:1px solid ${COLOR.border};font-family:${BODY_FONT};font-size:15px;color:${COLOR.accent};white-space:nowrap;">${escapeHtml(
           data.currency
         )} ${lineTotal(item, data)}</td>
       </tr>`;
@@ -96,6 +142,31 @@ export const orderConfirmationTemplate = (data: IOrderConfirmationData) => {
 
   const link = (href: string, label: string) =>
     `<a href="${href}" style="color:${COLOR.accent};text-decoration:underline;">${label}</a>`;
+
+  const accessNote = anyLinks(data)
+    ? `<p style="margin:0 0 14px 0;">${escapeHtml(ACCESS_NOTE)}</p>`
+    : "";
+
+  const info = data.customerInfo;
+  const infoRow = (label: string, value?: string | null) =>
+    value
+      ? `<p style="margin:0 0 6px 0;"><strong>${label}:</strong> ${escapeHtml(value)}</p>`
+      : "";
+  const customerBlock = info
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;">
+                <tr>
+                  <td bgcolor="${COLOR.panel}" style="background:${COLOR.panel};border:1px solid ${COLOR.border};border-radius:12px;padding:20px 22px;font-family:${BODY_FONT};font-size:15px;line-height:1.6;color:${COLOR.text};">
+                    <p style="margin:0 0 12px 0;font-family:${HEADING_FONT};font-size:17px;color:${COLOR.accent};"><strong>Customer Information</strong></p>
+                    ${infoRow("Name", info.name)}
+                    ${infoRow("Email", info.email)}
+                    ${infoRow("Phone", info.phone)}
+                    ${infoRow("Address", info.address)}
+                    ${infoRow("Mailing List", info.mailingList ? "Yes" : "No")}
+                    ${infoRow("Comment", info.comment)}
+                  </td>
+                </tr>
+              </table>`
+    : "";
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -126,9 +197,16 @@ export const orderConfirmationTemplate = (data: IOrderConfirmationData) => {
             <td bgcolor="${COLOR.card}" style="background:${COLOR.card};border:1px solid ${COLOR.border};border-top:0;border-radius:0 0 16px 16px;padding:30px 28px;">
               ${greeting}
               <p style="margin:0 0 4px 0;font-family:${BODY_FONT};font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:${COLOR.accent};">Receipt for order</p>
-              <p style="margin:0 0 20px 0;font-family:${HEADING_FONT};font-size:26px;color:${COLOR.text};"><strong style="font-weight:normal;">${escapeHtml(
+              <p style="margin:0 0 6px 0;font-family:${HEADING_FONT};font-size:26px;color:${COLOR.text};"><strong style="font-weight:normal;">${escapeHtml(
                 orderNumber
               )}</strong></p>
+              ${
+                orderDate
+                  ? `<p style="margin:0 0 20px 0;font-family:${BODY_FONT};font-size:14px;color:${COLOR.muted};">${escapeHtml(
+                      orderDate
+                    )}</p>`
+                  : `<div style="height:14px;line-height:14px;font-size:0;">&nbsp;</div>`
+              }
 
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid ${COLOR.border};">
                 ${itemRows}
@@ -143,20 +221,15 @@ export const orderConfirmationTemplate = (data: IOrderConfirmationData) => {
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;">
                 <tr>
                   <td bgcolor="${COLOR.panel}" style="background:${COLOR.panel};border:1px solid ${COLOR.border};border-radius:12px;padding:20px 22px;font-family:${BODY_FONT};font-size:15px;line-height:1.6;color:${COLOR.text};">
-                    <p style="margin:0 0 14px 0;">To make an appointment please go to my online appointment book at ${link(
-                      SETMORE_URL,
-                      SETMORE_URL
-                    )}, where you can select a time that is convenient for you.</p>
-                    <p style="margin:0 0 14px 0;">I will then send you a Zoom link on the morning or our appointment day.</p>
-                    <p style="margin:0;">If you have any questions or concerns, please email me at ${link(
+                    ${accessNote}
+                    <p style="margin:0;">If you have any issues or concerns, please email ${CONTACT_NAME} at ${link(
                       `mailto:${CONTACT_EMAIL}`,
                       CONTACT_EMAIL
                     )}.</p>
                   </td>
                 </tr>
               </table>
-
-              <p style="margin:24px 0 0 0;font-family:${BODY_FONT};font-size:15px;color:${COLOR.text};">Thank you.</p>
+              ${customerBlock}
             </td>
           </tr>
           <tr>
@@ -172,30 +245,48 @@ export const orderConfirmationTemplate = (data: IOrderConfirmationData) => {
 
 /** Plain-text twin of the receipt. Mail without a text part is scored higher by spam filters. */
 export const orderConfirmationText = (data: IOrderConfirmationData) => {
-  const lines = data.items.map((item) => {
-    const label = `${item.itemNumber ? `${item.itemNumber} ` : ""}${item.title}${
-      item.quantity > 1 ? ` x ${item.quantity}` : ""
-    }`;
-    return `- ${label} - ${data.currency} ${lineTotal(item, data)}`;
+  const orderDate = formatOrderDate(data.orderDate);
+
+  const itemLines = data.items.flatMap((item) => {
+    const url = safeUrl(item.deliveryUrl);
+    return [
+      `${itemLabel(item)} x ${item.quantity} - ${data.currency} ${lineTotal(item, data)}`,
+      ...(url ? [`   ${url}`] : []),
+    ];
   });
+
+  const info = data.customerInfo;
+  const infoLines = info
+    ? [
+        "",
+        "Customer Information",
+        ...[
+          ["Name", info.name],
+          ["Email", info.email],
+          ["Phone", info.phone],
+          ["Address", info.address],
+        ]
+          .filter(([, value]) => value)
+          .map(([label, value]) => `${label}: ${value}`),
+        `Mailing List: ${info.mailingList ? "Yes" : "No"}`,
+        ...(info.comment ? [`Comment: ${info.comment}`] : []),
+      ]
+    : [];
 
   return [
     "Thank you for your purchase",
     "",
     data.customerName ? `Hi ${data.customerName},` : "",
     `Receipt for order ${formatOrderNumber(data)}`,
+    orderDate,
     "",
-    ...lines,
+    ...itemLines,
     "",
     `Total: ${data.currency} ${data.totalAmount.toFixed(2)}`,
     "",
-    `To make an appointment please go to my online appointment book at ${SETMORE_URL}, where you can select a time that is convenient for you.`,
-    "",
-    "I will then send you a Zoom link on the morning or our appointment day.",
-    "",
-    `If you have any questions or concerns, please email me at ${CONTACT_EMAIL}.`,
-    "",
-    "Thank you.",
+    ...(anyLinks(data) ? [ACCESS_NOTE, ""] : []),
+    `If you have any issues or concerns, please email ${CONTACT_NAME} at ${CONTACT_EMAIL}.`,
+    ...infoLines,
   ]
     .filter((line, i, all) => !(line === "" && (all[i - 1] === "" || i === 0)))
     .join("\n");

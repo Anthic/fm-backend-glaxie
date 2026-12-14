@@ -36,7 +36,7 @@ const EnvSchema = z.object({
   // Sender display name used in emails (shown to buyers)
   APP_NAME: z.string().default("Galexis"),
   // Every order receipt is also sent (BCC) to this address
-  ORDER_COPY_EMAIL: z.string().email().default("daniel@danielthehealer.com"),
+  ORDER_COPY_EMAIL: z.string().email().default("daniel@giniel.com"),
   // Optional. When set, replies to any email we send go to this address instead of the sender mailbox.
   MAIL_REPLY_TO: z.string().email().optional().or(z.literal("")),
 

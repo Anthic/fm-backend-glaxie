@@ -1,4 +1,6 @@
 import { OrderEventType, OrderStatus, OutboxStatus, Prisma, UserRole, UserStatus } from "@prisma/client";
+import { sendMail } from "../../../emails/sendMail";
+import { orderConfirmationTemplate, orderConfirmationText } from "../../../helpers/email/orderConfirmation.template";
 import httpStatus from "http-status";
 import ApiError from "../../../errors/ApiErrors";
 import { csvCell } from "../../../utils/csv";
@@ -478,6 +480,33 @@ const getEmails = async (
   return { meta: { page, limit, total }, counts, data };
 };
 
+/**
+ * Sends a sample receipt (same layout as a real one) to the admin who clicked the button.
+ * It is the quick way to see on the live server whether mail works at all: a wrong password or a
+ * blocked port comes back as the real reason, and the mail shows whether it lands in the inbox or spam.
+ */
+const sendTestReceipt = async (toEmail: string) => {
+  const content = {
+    orderId: "test-order",
+    orderNumber: 15001,
+    orderDate: new Date(),
+    customerName: "Test Customer",
+    totalAmount: 69.94,
+    currency: "USD",
+    items: [
+      { title: "Sample Title One", itemNumber: "118", quantity: 1, unitPrice: 34.97, deliveryUrl: "https://example.com/downloads/118.html" },
+      { title: "Sample Title Two", itemNumber: "117", quantity: 1, unitPrice: 34.97, deliveryUrl: "https://example.com/downloads/117.html" },
+    ],
+  };
+  await sendMail({
+    to: toEmail,
+    subject: "TEST - Purchase receipt",
+    html: orderConfirmationTemplate(content),
+    text: orderConfirmationText(content),
+  });
+  return { to: toEmail };
+};
+
 /** Puts a failed or waiting email back in the queue so the worker sends it again. */
 const retryEmail = async (id: string) => {
   const event = await prisma.outboxEvent.findUnique({ where: { id } });
@@ -676,6 +705,7 @@ export const OrderAdminService = {
   abandonEmail,
   getEmails,
   retryEmail,
+  sendTestReceipt,
   getOverview,
   getOrders,
   getOrderById,

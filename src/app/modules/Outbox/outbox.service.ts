@@ -27,12 +27,24 @@ interface IOrderConfirmationPayload {
   customerName: string | null;
   totalAmount: number;
   currency: string;
+  /** ISO time the order was paid. Missing on receipts queued before this field existed. */
+  orderDate?: string | null;
   items: {
     title: string;
     itemNumber?: string | null;
     quantity: number;
     unitPrice?: number;
+    deliveryUrl?: string | null;
   }[];
+  /** Billing details for the seller's copy. Missing on older receipts. */
+  customer?: {
+    phone?: string | null;
+    address?: string | null;
+    mailingList?: boolean;
+    comment?: string | null;
+  };
+  /** Set once the buyer's mail went out, so a retry after a failed seller copy does not mail the buyer twice. */
+  buyerSent?: boolean;
 }
 
 /**
@@ -61,12 +73,20 @@ const enqueueOrderConfirmation = async (
     customerName: order.customerName,
     totalAmount: order.totalAmount,
     currency: order.currency,
+    orderDate: (order.paidAt ?? order.createdAt ?? new Date()).toISOString(),
     items: order.items.map((item) => ({
       title: item.itemTitle,
       itemNumber: item.itemNumber,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
+      deliveryUrl: item.deliveryUrl,
     })),
+    customer: {
+      phone: order.phone,
+      address: [order.city, order.state, order.postalCode, order.country].filter(Boolean).join(", ") || null,
+      mailingList: order.mailingListOptIn,
+      comment: order.comment,
+    },
   };
 
   await tx.outboxEvent.create({
@@ -81,10 +101,14 @@ const enqueueOrderConfirmation = async (
 // Looked up from the project folder, which is where the server is started.
 const HEADER_IMAGE = path.join(process.cwd(), "assets", "email", "header.jpg");
 
-const sendOrderConfirmation = async (payload: IOrderConfirmationPayload) => {
+const sendOrderConfirmation = async (
+  payload: IOrderConfirmationPayload,
+  markBuyerSent: () => Promise<void>
+) => {
   const content = {
     orderId: payload.orderId,
     orderNumber: payload.orderNumber,
+    orderDate: payload.orderDate,
     customerName: payload.customerName,
     totalAmount: payload.totalAmount,
     currency: payload.currency,
@@ -93,21 +117,50 @@ const sendOrderConfirmation = async (payload: IOrderConfirmationPayload) => {
       itemNumber: item.itemNumber,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
+      deliveryUrl: item.deliveryUrl,
     })),
     siteUrl: config.url.frontend_url,
     hasHeaderImage: fs.existsSync(HEADER_IMAGE),
   };
+  const attachments = content.hasHeaderImage
+    ? { attachments: [{ filename: "header.jpg", path: HEADER_IMAGE, cid: HEADER_CID }] }
+    : {};
 
-  await sendMail({
-    to: payload.customerEmail,
-    subject: `Purchase receipt - ${config.emailSender.from_name}`,
-    html: orderConfirmationTemplate(content),
-    text: orderConfirmationText(content),
-    bcc: config.emailSender.order_copy_email,
-    ...(content.hasHeaderImage
-      ? { attachments: [{ filename: "header.jpg", path: HEADER_IMAGE, cid: HEADER_CID }] }
-      : {}),
-  });
+  // 1. The buyer's receipt. Skipped on a retry when it already went out.
+  if (!payload.buyerSent) {
+    await sendMail({
+      to: payload.customerEmail,
+      subject: `Purchase receipt - ${config.emailSender.from_name}`,
+      html: orderConfirmationTemplate(content),
+      text: orderConfirmationText(content),
+      ...attachments,
+    });
+    await markBuyerSent();
+  }
+
+  // 2. The seller's copy: the same receipt plus the customer's details.
+  const sellerCopy = config.emailSender.order_copy_email;
+  if (sellerCopy) {
+    const sellerContent = {
+      ...content,
+      customerInfo: {
+        name: payload.customerName,
+        email: payload.customerEmail,
+        phone: payload.customer?.phone,
+        address: payload.customer?.address,
+        mailingList: payload.customer?.mailingList ?? false,
+        comment: payload.customer?.comment,
+      },
+    };
+    const number = payload.orderNumber ? ` #${Number(payload.orderNumber)}` : "";
+    await sendMail({
+      to: sellerCopy,
+      subject: `Purchase receipt copy${number} - ${payload.customerName || payload.customerEmail}`,
+      html: orderConfirmationTemplate(sellerContent),
+      text: orderConfirmationText(sellerContent),
+      ...attachments,
+    });
+  }
 };
 
 interface IAlertPayload {
@@ -140,9 +193,14 @@ const recordEmailEvent = async (orderId: string, type: OrderEventType, error?: s
 const dispatch = async (event: OutboxEvent) => {
   try {
     if (event.type === ORDER_CONFIRMATION) {
-      await sendOrderConfirmation(
-        event.payload as unknown as IOrderConfirmationPayload
-      );
+      const payload = event.payload as unknown as IOrderConfirmationPayload;
+      await sendOrderConfirmation(payload, async () => {
+        // Remembered on the row so a retry never mails the buyer a second time.
+        await prisma.outboxEvent.update({
+          where: { id: event.id },
+          data: { payload: { ...payload, buyerSent: true } as unknown as Prisma.InputJsonValue },
+        });
+      });
       await recordEmailEvent(event.orderId, OrderEventType.EMAIL_SENT);
     } else if (event.type === ALERT) {
       await sendAlertEmail(event.payload as unknown as IAlertPayload);

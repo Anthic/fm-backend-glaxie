@@ -1,3 +1,4 @@
+import ApiError from "../../../errors/ApiErrors";
 import { Request, Response } from "express";
 import httpStatus from "http-status";
 import catchAsync from "../../../shared/catchAsync";
@@ -68,6 +69,18 @@ const getEmails = catchAsync(async (req: Request, res: Response) => {
     message: "Emails retrieved successfully",
     meta: { ...result.meta, counts: result.counts } as typeof result.meta,
     data: result.data,
+  });
+});
+
+const sendTestEmail = catchAsync(async (req: Request, res: Response) => {
+  const to = req.user?.email;
+  if (!to) throw new ApiError(httpStatus.BAD_REQUEST, "Your account has no email address");
+  await OrderAdminService.sendTestReceipt(to);
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: `Test receipt sent to ${to}. Check the inbox and the spam folder.`,
+    data: null,
   });
 });
 
@@ -220,6 +233,7 @@ export const OrderAdminController = {
   getCustomers,
   getEmails,
   retryEmail,
+  sendTestEmail,
   abandonEmail,
   exportCustomers,
   getOverview,

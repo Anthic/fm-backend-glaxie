@@ -26,6 +26,15 @@ const handleClientError = (error: Prisma.PrismaClientKnownRequestError) => {
     }
   }
 
+  // Any other database error (for example a column that a missing migration never created)
+  // used to answer with an empty message, so the page only said "Something went wrong" and
+  // nothing was logged. Keep the answer generic for the visitor, but write the real code to the log.
+  if (!message) {
+    console.error(`Prisma error ${error.code}: ${error.message.split("\n").slice(-3).join(" ").slice(0, 400)}`);
+    message = "Something went wrong on our side. Please try again in a moment.";
+    errors = [{ path: "", message }];
+  }
+
   return {
     statusCode,
     message,
