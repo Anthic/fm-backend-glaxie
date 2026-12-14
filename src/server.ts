@@ -7,6 +7,9 @@ import redisClient from "./config/redis";
 import prisma from "./shared/prisma";
 import { OutboxService } from "./app/modules/Outbox/outbox.service";
 import { OrderReconcile } from "./app/modules/Order/order.reconcile";
+import { startKeepWarm, stopKeepWarm } from "./utils/keepWarm";
+import { AlertService } from "./app/modules/Alert/alert.service";
+import { runPendingMigrations } from "./utils/autoMigrate";
 
 let server: Server;
 
@@ -19,6 +22,8 @@ const gracefulShutdown = async (signal: string) => {
     OutboxService.stopOutboxWorker();
     logger.info("Outbox worker stopped successfully.");
     OrderReconcile.stopReconcileJob(); // <-- Reconcile job stopped
+    AlertService.stopAlertJob();
+    stopKeepWarm();
     logger.info("Order reconcile job stopped successfully.");
 
     // 2. Stop BullMQ worker
@@ -52,12 +57,15 @@ const gracefulShutdown = async (signal: string) => {
 
 
 // Main function to start the server
-function main() {
+async function main() {
   try {
+    await runPendingMigrations();
     server = app.listen(config.port, () => {
       logger.info(`Server is running on port ${config.port}`);
       OutboxService.startOutboxWorker();
       OrderReconcile.startReconcileJob(); // <-- Step 5 reconcile job
+      AlertService.startAlertJob();
+      startKeepWarm();
     });
   } catch (error) {
     logger.error("Failed to start server:", error);

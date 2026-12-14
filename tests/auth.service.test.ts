@@ -3,6 +3,7 @@ import { AuthServices } from "../src/app/modules/Auth/auth.service";
 import { AuthRepository } from "../src/app/modules/Auth/auth.repository";
 import * as passwordHelpers from "../src/utils/passwordHelpers";
 import { UserStatus, UserRole } from "@prisma/client";
+import redisClient from "../src/config/redis";
 
 // Mock AuthRepository to test business logic in isolation without touching a real database
 vi.mock("../src/app/modules/Auth/auth.repository", () => ({
@@ -13,6 +14,7 @@ vi.mock("../src/app/modules/Auth/auth.repository", () => ({
     updateUserOTP: vi.fn(),
     verifyUser: vi.fn(),
     updateUserPassword: vi.fn(),
+    updateUserEmail: vi.fn(),
     createSession: vi.fn(),
     findSessionByHashedToken: vi.fn(),
     findSessionByRefreshToken: vi.fn(),
@@ -28,6 +30,8 @@ vi.mock("../src/config/redis", () => ({
     get: vi.fn(),
     set: vi.fn(),
     del: vi.fn(),
+    incr: vi.fn(),
+    expire: vi.fn(),
     ping: vi.fn(),
   },
 }));
@@ -81,5 +85,83 @@ describe("AuthServices - loginUser", () => {
     await expect(
       AuthServices.loginUser("user@example.com", "wrongPassword")
     ).rejects.toThrow("Invalid email or password.");
+  });
+});
+
+describe("AuthServices - changeEmail", () => {
+  const admin = { id: "a1", email: "old@shop.com", password: "hash" };
+  const meta = { ip: "1.1.1.1", userAgent: "test" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(AuthRepository.findUserById).mockResolvedValue(admin as any);
+    vi.mocked(AuthRepository.findUserByEmail).mockResolvedValue(null);
+    vi.spyOn(passwordHelpers, "comparePassword").mockResolvedValue(true);
+  });
+
+  it("rejects a wrong current password and changes nothing", async () => {
+    vi.spyOn(passwordHelpers, "comparePassword").mockResolvedValue(false);
+    await expect(
+      AuthServices.changeEmail("a1", { currentPassword: "bad", newEmail: "new@shop.com" }, meta)
+    ).rejects.toThrow("Incorrect password.");
+    expect(AuthRepository.updateUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("rejects an address another account already uses", async () => {
+    vi.mocked(AuthRepository.findUserByEmail).mockResolvedValue({ id: "other" } as any);
+    await expect(
+      AuthServices.changeEmail("a1", { currentPassword: "pw", newEmail: "New@Shop.com" }, meta)
+    ).rejects.toThrow("already in use");
+    expect(AuthRepository.updateUserEmail).not.toHaveBeenCalled();
+  });
+
+  it("rejects the same address", async () => {
+    await expect(
+      AuthServices.changeEmail("a1", { currentPassword: "pw", newEmail: "OLD@shop.com" }, meta)
+    ).rejects.toThrow("already your email");
+  });
+
+  it("saves the lowercase address, revokes every session and writes an audit entry", async () => {
+    await AuthServices.changeEmail("a1", { currentPassword: "pw", newEmail: " New@Shop.com " }, meta);
+    expect(AuthRepository.updateUserEmail).toHaveBeenCalledWith("a1", "new@shop.com");
+    expect(AuthRepository.deleteAllUserSessions).toHaveBeenCalledWith("a1");
+    expect(AuthRepository.createAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "a1", action: "EMAIL_CHANGED" })
+    );
+  });
+});
+
+describe("AuthServices - loginUser lockout", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("locks the account after too many failed attempts without checking the password", async () => {
+    vi.mocked(redisClient.get).mockResolvedValue("10" as any);
+    const compare = vi.spyOn(passwordHelpers, "comparePassword");
+
+    await expect(AuthServices.loginUser("user@example.com", "x")).rejects.toThrow(
+      "Too many failed sign-in attempts"
+    );
+    expect(compare).not.toHaveBeenCalled();
+    expect(AuthRepository.findUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it("counts a wrong password", async () => {
+    vi.mocked(redisClient.get).mockResolvedValue(null as any);
+    vi.mocked(AuthRepository.findUserByEmail).mockResolvedValue({
+      id: "u1",
+      email: "user@example.com",
+      password: "hashed",
+      status: UserStatus.ACTIVE,
+      role: UserRole.USER,
+      isVerified: true,
+    } as any);
+    vi.spyOn(passwordHelpers, "comparePassword").mockResolvedValue(false);
+
+    await expect(AuthServices.loginUser("user@example.com", "bad")).rejects.toThrow(
+      "Invalid email or password."
+    );
+    expect(redisClient.incr).toHaveBeenCalledWith("login_fail:user@example.com");
   });
 });

@@ -165,7 +165,7 @@ describe("Step 4 & 5: PayPal Service & Order Reconciliation Tests", () => {
           customerEmail: "customer@example.com",
           items: [{ catalogItemId: "non_existent_item", quantity: 1 }],
         })
-      ).rejects.toThrow("One or more items in the cart are invalid or no longer available");
+      ).rejects.toThrow("no longer available");
     });
   });
 
@@ -229,6 +229,7 @@ describe("Step 4 & 5: PayPal Service & Order Reconciliation Tests", () => {
           findUnique: vi.fn().mockResolvedValue(null),
           upsert: vi.fn().mockResolvedValue({}),
         },
+        orderEvent: { create: vi.fn() },
       };
 
       (prisma.$transaction as any).mockImplementation((cb: any) => cb(mockTx));

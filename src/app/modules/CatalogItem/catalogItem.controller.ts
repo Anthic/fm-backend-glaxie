@@ -1,33 +1,37 @@
 import { Request, Response } from "express";
 import httpStatus from "http-status";
 import catchAsync from "../../../shared/catchAsync";
-import pick from "../../../shared/pick";
 import sendResponse from "../../../shared/sendResponse";
 import { CatalogItemService } from "./catalogItem.service";
+import { CatalogItemValidation } from "./catalogItem.validation";
 
 const getAllCatalogItems = catchAsync(async (req: Request, res: Response) => {
-  const filters = pick(req.query, [
-    "searchTerm",
-    "categoryId",
-    "categorySlug",
-    "mediaType",
-    "isPublished",
-  ]);
+  const { page, limit, ...filters } =
+    CatalogItemValidation.publicListQuerySchema.parse(req.query);
 
-  const result = await CatalogItemService.getAllCatalogItems(filters);
+  const result = await CatalogItemService.getPublicCatalogItems(filters, {
+    page,
+    limit,
+  });
+
+  // The public list rarely changes: let the browser reuse it for a short while.
+  res.set("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
     message: "Catalog items retrieved successfully",
-    data: result,
+    meta: result.meta,
+    data: result.data,
   });
 });
 
 const getSingleCatalogItem = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
 
-  const result = await CatalogItemService.getSingleCatalogItem(id);
+  const result = await CatalogItemService.getPublicCatalogItem(id);
+
+  res.set("Cache-Control", "public, max-age=10, stale-while-revalidate=30");
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -36,11 +40,40 @@ const getSingleCatalogItem = catchAsync(async (req: Request, res: Response) => {
     data: result,
   });
 });
-const createCatalogItem = catchAsync(async (req: Request, res: Response) => {
-  const payload = req.body.data ? JSON.parse(req.body.data) : req.body;
-  const file = req.file;
 
-  const result = await CatalogItemService.createCatalogItem(payload, file);
+const getAdminCatalogItems = catchAsync(async (req: Request, res: Response) => {
+  const { page, limit, ...filters } =
+    CatalogItemValidation.adminListQuerySchema.parse(req.query);
+
+  const result = await CatalogItemService.getAdminCatalogItems(filters, {
+    page,
+    limit,
+  });
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Catalog items retrieved successfully",
+    meta: result.meta,
+    data: result.data,
+  });
+});
+
+const getAdminCatalogItem = catchAsync(async (req: Request, res: Response) => {
+  const result = await CatalogItemService.getAdminCatalogItem(req.params.id);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Catalog item retrieved successfully",
+    data: result,
+  });
+});
+
+// req.body is already parsed and validated by the route middlewares
+// (parseFormDataJson + validateRequest), so only allowed fields are left in it.
+const createCatalogItem = catchAsync(async (req: Request, res: Response) => {
+  const result = await CatalogItemService.createCatalogItem(req.body, req.file);
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
@@ -52,10 +85,8 @@ const createCatalogItem = catchAsync(async (req: Request, res: Response) => {
 
 const updateCatalogItem = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const payload = req.body.data ? JSON.parse(req.body.data) : req.body;
-  const file = req.file;
 
-  const result = await CatalogItemService.updateCatalogItem(id, payload, file);
+  const result = await CatalogItemService.updateCatalogItem(id, req.body, req.file);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -64,7 +95,6 @@ const updateCatalogItem = catchAsync(async (req: Request, res: Response) => {
     data: result,
   });
 });
-
 
 const deleteCatalogItem = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
@@ -82,6 +112,8 @@ const deleteCatalogItem = catchAsync(async (req: Request, res: Response) => {
 export const CatalogItemController = {
   getAllCatalogItems,
   getSingleCatalogItem,
+  getAdminCatalogItems,
+  getAdminCatalogItem,
   createCatalogItem,
   updateCatalogItem,
   deleteCatalogItem,

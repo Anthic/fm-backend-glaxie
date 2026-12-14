@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
+import { authValidation } from "../src/app/modules/Auth/auth.validation";
 import jwt from "jsonwebtoken";
 import app from "../src/app";
 import prisma from "../src/shared/prisma";
@@ -11,10 +12,15 @@ import { UserService } from "../src/app/modules/User/user.service";
 import { AuthServices } from "../src/app/modules/Auth/auth.service";
 
 // Mock dependencies
-vi.mock("../src/shared/prisma", () => ({
+vi.mock("../src/shared/prisma", () => {
+  // Email lookups in AuthRepository are case-insensitive now (findFirst); the tests below still
+  // set their user with findUnique, so both names share one mock.
+  const findUser = vi.fn();
+  return {
   default: {
     user: {
-      findUnique: vi.fn(),
+      findUnique: findUser,
+      findFirst: findUser,
       create: vi.fn(),
       update: vi.fn(),
     },
@@ -25,7 +31,8 @@ vi.mock("../src/shared/prisma", () => ({
       create: vi.fn(),
     },
   },
-}));
+  };
+});
 
 vi.mock("../src/config/redis", () => ({
   default: {
@@ -136,7 +143,10 @@ describe("Bug Fixes Verification Suite", () => {
         isVerified: true,
       } as any);
 
-      vi.mocked(redisClient.get).mockResolvedValue("123456");
+      // Redis is also asked for the wrong-guess counter, which must read as "no failures yet".
+      vi.mocked(redisClient.get).mockImplementation(async (key: string) =>
+        key.startsWith("otp:") ? "123456" : null
+      );
 
       const result = await AuthServices.verifyUserByOTP("newuser@example.com", "123456");
 
@@ -232,52 +242,52 @@ describe("Bug Fixes Verification Suite", () => {
     });
   });
 
-  // ── Fix 4: User Routes Validation & /api/v1/auth/register ────────────────────
-  describe("Fix 4: User Routes Validation & /api/v1/auth/register Endpoint", () => {
-    it("POST /api/v1/auth/register should fail validation if required fields are missing", async () => {
-      const response = await request(app)
-        .post("/api/v1/auth/register")
-        .send({
-          email: "invalid-email",
-          password: "short",
-        });
-
-      expect(response.status).toBe(400);
-      expect(response.body.success).toBe(false);
-    });
-
-    it("POST /api/v1/auth/register should succeed with valid registration payload", async () => {
-      vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
-      vi.mocked(prisma.user.create).mockResolvedValue({
-        id: "user_reg_99",
-        firstName: "Valid",
-        lastName: "Register",
-        email: "valid@example.com",
-        role: "USER",
-      } as any);
-
-      const response = await request(app)
-        .post("/api/v1/auth/register")
-        .send({
+  // ── Fix 4: Public sign-up can only ever make a customer ─────────────────────
+  // Customers may now create their own account (client request, Dec 2026), so the old
+  // "route does not exist" rule became "the route can never create an admin".
+  describe("Fix 4: public sign-up cannot create an admin", () => {
+    it("POST /api/v1/auth/register ignores a role sent in the body", () => {
+      const parsed = authValidation.registerValidationSchema.safeParse({
+        body: {
           firstName: "Valid",
-          lastName: "Register",
+          lastName: "Person",
           email: "valid@example.com",
           password: "Password@1234",
-          privacyPolicyAccepted: true,
-        });
+          role: "ADMIN",
+          status: "ACTIVE",
+          isVerified: true,
+        },
+      });
 
-      expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
-      expect(response.body.message).toContain("Check your email for OTP");
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.body).not.toHaveProperty("role");
+        expect(parsed.data.body).not.toHaveProperty("status");
+        expect(parsed.data.body).not.toHaveProperty("isVerified");
+      }
     });
 
-    it("POST /api/v1/user/create-user should also reject invalid body with 400", async () => {
-      const response = await request(app)
-        .post("/api/v1/user/create-user")
-        .send({});
+    it("POST /api/v1/auth/register rejects a short password", async () => {
+      const response = await request(app).post("/api/v1/auth/register").send({
+        firstName: "Valid",
+        lastName: "Person",
+        email: "valid@example.com",
+        password: "short",
+      });
 
       expect(response.status).toBe(400);
-      expect(response.body.success).toBe(false);
+    });
+  });
+
+  describe("Fix 4b: legacy sign-up routes stay closed", () => {
+    it("POST /api/v1/user/create-user does not exist", async () => {
+      const response = await request(app).post("/api/v1/user/create-user").send({
+        firstName: "Valid",
+        email: "valid@example.com",
+        password: "Password@1234",
+      });
+
+      expect(response.status).toBe(404);
     });
   });
 });

@@ -1,21 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import crypto from "crypto";
 import prisma from "../src/shared/prisma";
-import { DownloadService } from "../src/app/modules/Download/download.service";
-import { DownloadController } from "../src/app/modules/Download/download.controller";
 import { OutboxService, ORDER_CONFIRMATION } from "../src/app/modules/Outbox/outbox.service";
-import { orderConfirmationTemplate } from "../src/helpers/email/orderConfirmation.template";
+import { orderConfirmationTemplate, orderConfirmationText } from "../src/helpers/email/orderConfirmation.template";
 import { sendMail } from "../src/emails/sendMail";
 import { OutboxStatus } from "@prisma/client";
 
 // Mock dependencies
 vi.mock("../src/shared/prisma", () => ({
   default: {
-    downloadToken: {
-      create: vi.fn(),
-      updateMany: vi.fn(),
-      findUnique: vi.fn(),
-    },
     order: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),
@@ -43,84 +35,9 @@ vi.mock("../src/config/redis", () => ({
   },
 }));
 
-describe("Step 3: Download & Transactional Outbox Verification", () => {
+describe("Step 3: Transactional Outbox Verification", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-  });
-
-  describe("DownloadService", () => {
-    it("createTokensForOrderItems: generates 64-char hex tokens and hashes them for DB", async () => {
-      const mockTx = {
-        downloadToken: {
-          create: vi.fn().mockResolvedValue({ id: "token_1" }),
-        },
-      } as any;
-
-      const orderId = "order_123";
-      const itemIds = ["item_a", "item_b"];
-
-      const result = await DownloadService.createTokensForOrderItems(mockTx, orderId, itemIds);
-
-      expect(result.size).toBe(2);
-      expect(result.has("item_a")).toBe(true);
-      expect(result.has("item_b")).toBe(true);
-
-      const rawTokenA = result.get("item_a")!;
-      expect(rawTokenA).toMatch(/^[a-f0-9]{64}$/);
-
-      // Verify DB received SHA-256 hash, not raw token
-      const expectedHash = crypto.createHash("sha256").update(rawTokenA).digest("hex");
-      expect(mockTx.downloadToken.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            orderId,
-            orderItemId: "item_a",
-            tokenHash: expectedHash,
-            downloadsLeft: 5,
-          }),
-        })
-      );
-    });
-
-    it("redeemDownloadToken: rejects invalid token formats", async () => {
-      await expect(DownloadService.redeemDownloadToken("invalid_token")).rejects.toThrow(
-        "Invalid download link"
-      );
-    });
-
-    it("redeemDownloadToken: throws 410 when token is expired or has 0 downloads left", async () => {
-      const valid64Token = "a".repeat(64);
-      (prisma.downloadToken.updateMany as any).mockResolvedValue({ count: 0 });
-
-      await expect(DownloadService.redeemDownloadToken(valid64Token)).rejects.toThrow(
-        "This download link is invalid, expired, or has no downloads left"
-      );
-    });
-
-    it("redeemDownloadToken: decrements downloadsLeft and returns deliveryUrl on valid token", async () => {
-      const valid64Token = "b".repeat(64);
-      const expectedHash = crypto.createHash("sha256").update(valid64Token).digest("hex");
-
-      (prisma.downloadToken.updateMany as any).mockResolvedValue({ count: 1 });
-      (prisma.downloadToken.findUnique as any).mockResolvedValue({
-        tokenHash: expectedHash,
-        orderId: "order_123",
-        orderItem: {
-          deliveryUrl: "https://galexisspirit.com/downloads/401kf.html",
-        },
-      });
-
-      const url = await DownloadService.redeemDownloadToken(valid64Token);
-      expect(url).toBe("https://galexisspirit.com/downloads/401kf.html");
-      expect(prisma.downloadToken.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            tokenHash: expectedHash,
-          }),
-          data: { downloadsLeft: { decrement: 1 } },
-        })
-      );
-    });
   });
 
   describe("orderConfirmation.template", () => {
@@ -144,8 +61,92 @@ describe("Step 3: Download & Transactional Outbox Verification", () => {
       expect(html).toContain("&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;");
       expect(html).toContain("&lt;b&gt;Seminar 1&lt;/b&gt;");
       expect(html).toContain("197.00");
-      expect(html).toContain("10,001");
-      expect(html).toContain("https://danielthehealer.setmore.com");
+      expect(html).toContain("#10001");
+      expect(html).not.toContain("setmore");
+    });
+
+    const twoItems = {
+      orderId: "ord_1",
+      orderNumber: 15001,
+      orderDate: "2026-12-12T15:00:00.000Z",
+      customerName: "Daniel Metraux",
+      totalAmount: 69.94,
+      currency: "USD",
+      items: [
+        { title: "Creating Your Greatest Future", itemNumber: "118", quantity: 1, unitPrice: 34.97, deliveryUrl: "https://galexisspirit.com/downloads/118ok.html" },
+        { title: "The Happiness Mindset", itemNumber: "117", quantity: 1, unitPrice: 34.97, deliveryUrl: "https://galexisspirit.com/downloads/117sc.html" },
+      ],
+    };
+
+    it("receipt follows the client's format: #order number, date, items with links, total, notes", () => {
+      const html = orderConfirmationTemplate(twoItems);
+      const text = orderConfirmationText(twoItems);
+
+      for (const out of [html, text]) {
+        expect(out).toContain("#15001");
+        expect(out).not.toContain("15,001");
+        expect(out).toContain("December 12, 2026");
+        expect(out).toContain("#118 \u2013 Creating Your Greatest Future");
+        expect(out).toContain("#117 \u2013 The Happiness Mindset");
+        expect(out).toContain("https://galexisspirit.com/downloads/118ok.html");
+        expect(out).toContain("https://galexisspirit.com/downloads/117sc.html");
+        expect(out).toContain("USD 34.97");
+        expect(out).toContain("USD 69.94");
+        expect(out).toContain("To access your sound files, please click on the link below the title(s)");
+        expect(out).toContain("If you have any issues or concerns, please email Daniel at");
+        expect(out).toContain("daniel@giniel.com");
+        // The buyer's copy has no customer block.
+        expect(out).not.toContain("Customer Information");
+      }
+      expect(html).toContain('href="https://galexisspirit.com/downloads/118ok.html"');
+      // Items stay in the order they were bought.
+      expect(text.indexOf("#118")).toBeLessThan(text.indexOf("#117"));
+    });
+
+    it("a private session has no link line, and the access note is dropped when no item has a link", () => {
+      const session = {
+        ...twoItems,
+        totalAmount: 150,
+        items: [{ title: "Private Session", itemNumber: "S1", quantity: 1, unitPrice: 150, deliveryUrl: null }],
+      };
+      const html = orderConfirmationTemplate(session);
+      const text = orderConfirmationText(session);
+      expect(html).toContain("#S1 \u2013 Private Session");
+      expect(html).not.toContain("<a href=\"http");
+      expect(html).not.toContain("To access your sound files");
+      expect(text).not.toContain("To access your sound files");
+      expect(text).not.toContain("http");
+    });
+
+    it("only real web links become links", () => {
+      const html = orderConfirmationTemplate({
+        ...twoItems,
+        items: [{ title: "X", quantity: 1, unitPrice: 5, deliveryUrl: "javascript:alert(1)" }],
+        totalAmount: 5,
+      });
+      expect(html).not.toContain("javascript:");
+    });
+
+    it("the seller's copy adds the Customer Information block", () => {
+      const copy = {
+        ...twoItems,
+        customerInfo: {
+          name: "Daniel Metraux",
+          email: "daniel@giniel.com",
+          phone: "3525544594",
+          address: "Gainesville, Florida, 32653, US",
+          mailingList: true,
+        },
+      };
+      const html = orderConfirmationTemplate(copy);
+      const text = orderConfirmationText(copy);
+      for (const out of [html, text]) {
+        expect(out).toContain("Customer Information");
+        expect(out).toContain("3525544594");
+        expect(out).toContain("Gainesville, Florida, 32653, US");
+      }
+      expect(html).toContain("Mailing List:</strong> Yes");
+      expect(text).toContain("Mailing List: Yes");
     });
   });
 
@@ -161,9 +162,6 @@ describe("Step 3: Download & Transactional Outbox Verification", () => {
             currency: "USD",
             items: [{ id: "item_1", itemTitle: "Part 1", quantity: 1 }],
           }),
-        },
-        downloadToken: {
-          create: vi.fn().mockResolvedValue({}),
         },
         outboxEvent: {
           create: vi.fn().mockResolvedValue({ id: "outbox_1" }),
@@ -185,7 +183,7 @@ describe("Step 3: Download & Transactional Outbox Verification", () => {
       );
     });
 
-    it("processOutbox: claims event, sends email, and redacts raw payload", async () => {
+    it("processOutbox: claims event, sends email, and marks it SENT", async () => {
       const event = {
         id: "evt_1",
         type: ORDER_CONFIRMATION,
@@ -198,7 +196,7 @@ describe("Step 3: Download & Transactional Outbox Verification", () => {
           customerName: "Jane Doe",
           totalAmount: 95.0,
           currency: "USD",
-          items: [{ title: "Part 1", quantity: 1, token: "c".repeat(64) }],
+          items: [{ title: "Part 1", itemNumber: "401", quantity: 1 }],
         },
       };
 
@@ -208,59 +206,97 @@ describe("Step 3: Download & Transactional Outbox Verification", () => {
 
       await OutboxService.processOutbox();
 
-      expect(sendMail).toHaveBeenCalledWith(
-        expect.objectContaining({
-          to: "user@example.com",
-          subject: "Purchase receipt - Daniel the Healer",
-        })
+      // Buyer's receipt first, then the seller's copy to ORDER_COPY_EMAIL.
+      expect(sendMail).toHaveBeenCalledTimes(2);
+      expect(sendMail).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ to: "user@example.com", subject: "Purchase receipt - Galexis" })
       );
+      expect((sendMail as any).mock.calls[0][0].bcc).toBeUndefined();
+      expect(sendMail).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ to: "daniel@giniel.com" })
+      );
+      expect((sendMail as any).mock.calls[1][0].html).toContain("Customer Information");
 
-      // Verify payload is redacted in DB
+      // The receipt carries no download token any more, so the payload is kept
+      // (it lets the receipt be sent again later).
       expect(prisma.outboxEvent.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: "evt_1" },
           data: expect.objectContaining({
             status: OutboxStatus.SENT,
-            payload: { redacted: true },
           }),
         })
       );
+      const updateArgs = (prisma.outboxEvent.update as any).mock.calls.at(-1)[0];
+      expect(updateArgs.data.payload).toBeUndefined();
     });
-  });
 
-  describe("Download Controller", () => {
-    it("DownloadController.download redirects with headers to deliveryUrl", async () => {
-      const token = "d".repeat(64);
-      (prisma.downloadToken.updateMany as any).mockResolvedValue({ count: 1 });
-      (prisma.downloadToken.findUnique as any).mockResolvedValue({
-        tokenHash: crypto.createHash("sha256").update(token).digest("hex"),
-        orderId: "ord_1",
-        orderItem: { deliveryUrl: "https://galexisspirit.com/downloads/401kf.html" },
-      });
-
-      const req: any = { params: { token } };
-      const headersSet: Record<string, string> = {};
-      let redirectedStatus = 0;
-      let redirectedUrl = "";
-
-      const res: any = {
-        setHeader: vi.fn((key: string, val: string) => {
-          headersSet[key] = val;
-        }),
-        redirect: vi.fn((status: number, url: string) => {
-          redirectedStatus = status;
-          redirectedUrl = url;
-        }),
+    it("processOutbox: a retry after a failed seller copy does not mail the buyer again", async () => {
+      const event = {
+        id: "evt_2",
+        type: ORDER_CONFIRMATION,
+        orderId: "ord_2",
+        status: OutboxStatus.PENDING,
+        attempts: 1,
+        payload: {
+          orderId: "ord_2",
+          customerEmail: "user@example.com",
+          customerName: "Jane Doe",
+          totalAmount: 95.0,
+          currency: "USD",
+          items: [{ title: "Part 1", itemNumber: "401", quantity: 1 }],
+          buyerSent: true,
+        },
       };
-      const next = vi.fn();
+      (prisma.outboxEvent.findMany as any).mockResolvedValue([event]);
+      (prisma.outboxEvent.updateMany as any).mockResolvedValue({ count: 1 });
+      (prisma.outboxEvent.update as any).mockResolvedValue({});
 
-      await DownloadController.download(req, res, next);
+      await OutboxService.processOutbox();
 
-      expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
-      expect(res.setHeader).toHaveBeenCalledWith("Referrer-Policy", "no-referrer");
-      expect(redirectedStatus).toBe(302);
-      expect(redirectedUrl).toBe("https://galexisspirit.com/downloads/401kf.html");
-      expect(next).not.toHaveBeenCalled();
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: "daniel@giniel.com" }));
+    });
+
+    it("enqueueOrderConfirmation keeps each item's delivery link, the paid date and the billing details", async () => {
+      const paidAt = new Date("2026-12-12T15:00:00.000Z");
+      const mockTx = {
+        order: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: "ord_3",
+            orderNumber: 15001,
+            customerEmail: "user@example.com",
+            customerName: "Jane Doe",
+            totalAmount: 34.97,
+            currency: "USD",
+            paidAt,
+            createdAt: paidAt,
+            phone: "3525544594",
+            city: "Gainesville",
+            state: "Florida",
+            postalCode: "32653",
+            country: "US",
+            mailingListOptIn: true,
+            comment: null,
+            items: [{ itemTitle: "Part 1", itemNumber: "118", quantity: 1, unitPrice: 34.97, deliveryUrl: "https://galexisspirit.com/downloads/118ok.html" }],
+          }),
+        },
+        outboxEvent: { create: vi.fn().mockResolvedValue({}) },
+      } as any;
+
+      await OutboxService.enqueueOrderConfirmation(mockTx, "ord_3");
+
+      const payload = mockTx.outboxEvent.create.mock.calls[0][0].data.payload;
+      expect(payload.orderDate).toBe("2026-12-12T15:00:00.000Z");
+      expect(payload.items[0].deliveryUrl).toBe("https://galexisspirit.com/downloads/118ok.html");
+      expect(payload.customer).toEqual({
+        phone: "3525544594",
+        address: "Gainesville, Florida, 32653, US",
+        mailingList: true,
+        comment: null,
+      });
     });
   });
 });

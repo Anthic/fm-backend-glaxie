@@ -4,20 +4,29 @@ import prisma from "../../shared/prisma";
 import config from "../../config";
 
 export const initiateSuperAdmin = async () => {
+  const { email, password } = config.super_admin;
+  if (!email || !password) {
+    // No admin is created from built-in defaults. Set SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD.
+    return;
+  }
+
   const payload = {
     firstName: "Super",
     lastName: "Admin",
-    email: config.super_admin.email,
-    password: config.super_admin.password,
+    email,
+    password,
     role: UserRole.ADMIN,
     isVerified: true,
   };
 
-  const existingSuperAdmin = await prisma.user.findUnique({
-    where: { email: payload.email },
+  // An admin can change their own email in the dashboard. If any admin already exists the seed is
+  // done, otherwise a restart would create a second admin from the old env email.
+  const existingAdmin = await prisma.user.findFirst({
+    where: { OR: [{ role: UserRole.ADMIN }, { email: { equals: payload.email, mode: "insensitive" } }] },
+    select: { id: true },
   });
 
-  if (existingSuperAdmin) {
+  if (existingAdmin) {
     return;
   }
 

@@ -1,4 +1,4 @@
-import { OrderStatus, PaymentProvider, PaymentStatus, Prisma } from "@prisma/client";
+import { OrderEventType, OrderStatus, PaymentProvider, PaymentStatus, Prisma } from "@prisma/client";
 import {
   ICheckoutSessionResponse,
   ICreateCheckoutSessionPayload,
@@ -10,8 +10,12 @@ import prisma from "../../../shared/prisma";
 import Stripe from "stripe";
 import stripe from "../../../helpers/stripe/stripe";
 import logger from "../../../utils/logger";
+import { CURRENCY, fromCents, toCents } from "../../../utils/money";
 import { OutboxService } from "../Outbox/outbox.service";
 import { PAYABLE_STATES } from "./order.constants";
+import { buyerOrderFields, recordBuyerExtras } from "./order.buyer";
+import { recordOrderEvent } from "./order.events";
+import { displayNameWithNumber, priceCart } from "./order.pricing";
 
 const isUniqueViolation = (e: unknown) =>
   e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
@@ -27,98 +31,42 @@ const createStripeCheckoutSession = async (
   payload: ICreateCheckoutSessionPayload,
   userId?: string
 ): Promise<ICheckoutSessionResponse> => {
-  const { customerEmail, customerName, items } = payload;
+  const { customerEmail, items } = payload;
   if (!config.stripe.stripe_secret_key) {
     throw new ApiError(
       httpStatus.INTERNAL_SERVER_ERROR,
       "Stripe secret key is not configured"
     );
   }
-  const mergedItemsMap = new Map<string, number>();
-  for (const item of items) {
-    const currentQty = mergedItemsMap.get(item.catalogItemId) || 0;
-    mergedItemsMap.set(item.catalogItemId, currentQty + item.quantity);
-  }
-  const uniqueItemIds = Array.from(mergedItemsMap.keys());
-  const dbCatalogItems = await prisma.catalogItem.findMany({
-    where: {
-      OR: [
-        { id: { in: uniqueItemIds } },
-        { slug: { in: uniqueItemIds } },
-      ],
-      isPublished: true,
-    },
-  });
+  // Names, numbers and prices come from the database, never from the browser.
+  const { lines, totalCents, orderItemsData } = await priceCart(items);
 
-  if (dbCatalogItems.length !== uniqueItemIds.length) {
-    const foundKeys = new Set([
-      ...dbCatalogItems.map((item) => item.id),
-      ...dbCatalogItems.map((item) => item.slug),
-    ]);
-    const missingIds = uniqueItemIds.filter((id) => !foundKeys.has(id));
-    console.warn("[OrderService] Missing catalog items in checkout:", missingIds);
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      `One or more items in the cart are invalid or no longer available: [${missingIds.join(", ")}]`
-    );
-  }
-
-  let totalCents = 0;
-  const lineItemsForStripe: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
-  const orderItemsData = dbCatalogItems.map((catalogItem) => {
-    const quantity =
-      mergedItemsMap.get(catalogItem.id) ??
-      mergedItemsMap.get(catalogItem.slug) ??
-      1;
-    if (!catalogItem.price || catalogItem.price <= 0) {
-      throw new ApiError(
-        httpStatus.BAD_REQUEST,
-        `Item "${catalogItem.title}" has an invalid price`
-      );
-    }
-    const unitPrice = catalogItem.price;
-    const unitCents = Math.round(unitPrice * 100);
-    totalCents += unitCents * quantity;
-
-    lineItemsForStripe.push({
+  const lineItemsForStripe: Stripe.Checkout.SessionCreateParams.LineItem[] =
+    lines.map(({ catalogItem, quantity, unitCents }) => ({
       price_data: {
-        currency: "usd",
+        currency: CURRENCY.toLowerCase(),
         product_data: {
-          name: catalogItem.title,
+          name: displayNameWithNumber(catalogItem),
           description: catalogItem.subtitle || undefined,
         },
         unit_amount: unitCents,
       },
       quantity,
-    });
-    const itemNumber =
-      catalogItem.title.match(/^(\d{2,4})/)?.[1] ||
-      catalogItem.slug.match(/(\d{2,4})/)?.[1] ||
-      catalogItem.slug;
+    }));
 
-    return {
-      catalogItemId: catalogItem.id,
-      itemTitle: catalogItem.title,
-      itemNumber,
-      unitPrice,
-      quantity,
-      deliveryUrl: catalogItem.buyUrl || null,
-    };
-  });
-
-  const totalAmount = totalCents / 100;
+  const totalAmount = fromCents(totalCents);
   const order = await prisma.order.create({
     data: {
       userId: userId || null,
-      customerEmail,
-      customerName: customerName || null,
+      ...buyerOrderFields(payload),
       status: OrderStatus.PENDING,
       totalAmount,
-      currency: "USD",
+      currency: CURRENCY,
       provider: PaymentProvider.STRIPE,
       items: { create: orderItemsData },
     },
   });
+  await recordBuyerExtras(payload, userId);
   const frontendUrl = config.url.frontend_url || "http://localhost:3000";
   const expiresAtUnix = Math.floor(Date.now() / 1000) + 35 * 60;
 
@@ -249,7 +197,7 @@ const markOrderPaid = async (session: Stripe.Checkout.Session) => {
       );
     }
 
-    const expectedCents = Math.round(order.totalAmount * 100);
+    const expectedCents = toCents(order.totalAmount);
     const paymentRef = (session.payment_intent as string) || session.id;
     const mismatch =
       session.amount_total !== expectedCents ||
@@ -262,7 +210,7 @@ const markOrderPaid = async (session: Stripe.Checkout.Session) => {
         orderId,
         provider: PaymentProvider.STRIPE,
         providerPaymentId: paymentRef,
-        amount: (session.amount_total ?? 0) / 100,
+        amount: fromCents(session.amount_total ?? 0),
         currency: (session.currency ?? "usd").toUpperCase(),
         status: PaymentStatus.COMPLETED,
         rawPayload: session as unknown as Prisma.InputJsonValue,
@@ -287,6 +235,7 @@ const markOrderPaid = async (session: Stripe.Checkout.Session) => {
 
     if (updated.count === 1) {
       logger.info(`Order ${orderId} transitioned to PAID`);
+      await recordOrderEvent(tx, orderId, OrderEventType.PAID);
       // PAID + token + outbox, shob ek transaction e
       await OutboxService.enqueueOrderConfirmation(tx, orderId);
       return true;
@@ -401,7 +350,7 @@ const getOrderStatus = async (orderId: string, sessionId?: string) => {
 
   return {
     id: order!.id,
-    orderNumber: (order as any)?.orderNumber || 10001,
+    orderNumber: order!.orderNumber,
     status: order!.status,
     totalAmount: order!.totalAmount,
     currency: order!.currency,
@@ -411,7 +360,31 @@ const getOrderStatus = async (orderId: string, sessionId?: string) => {
   };
 };
 
+// Paid orders of one account, newest first. Unpaid or abandoned checkouts are left out, and the
+// delivery links are never included: the client emails those to the buyer.
+const getMyOrders = async (userId: string) => {
+  return prisma.order.findMany({
+    where: {
+      userId,
+      status: { in: [OrderStatus.PAID, OrderStatus.FULFILLED, OrderStatus.REFUNDED] },
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 100,
+    select: {
+      id: true,
+      orderNumber: true,
+      status: true,
+      totalAmount: true,
+      currency: true,
+      createdAt: true,
+      fulfilledAt: true,
+      items: { select: { id: true, itemTitle: true, quantity: true } },
+    },
+  });
+};
+
 export const OrderService = {
+  getMyOrders,
   createStripeCheckoutSession,
   handleStripeWebhook,
   markOrderPaid,

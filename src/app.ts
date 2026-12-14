@@ -1,6 +1,8 @@
 import bodyParser from "body-parser";
 import cookieParser from "cookie-parser";
 import cors from "cors";
+import compression from "compression";
+import { latencyMiddleware } from "./app/middlewares/latency";
 import express, { Application, NextFunction, Request, Response } from "express";
 import httpStatus from "http-status";
 import path from "path";
@@ -28,7 +30,12 @@ initSentry();
 
 const allowedOrigins = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(",")
-  : ["http://localhost:3000", "http://localhost:3001"];
+  : [
+      "http://localhost:3000",
+      "http://localhost:3001",
+      "https://thecrystaltrader.com",
+      "https://www.thecrystaltrader.com",
+    ];
 
 export const corsOptions = {
   origin: (
@@ -49,6 +56,9 @@ export const corsOptions = {
 // Middleware setup
 app.use(helmet());
 app.use(cors(corsOptions));
+// Smaller JSON responses matter most on a long network path to the admin.
+app.use(compression());
+app.use(latencyMiddleware);
 
 //stripe webhook : raw body, express.json() er AGE
 app.post(
@@ -88,8 +98,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // Apply rate limiting to all API endpoints
 app.use("/api", apiLimiter);
 
-// Bull Board queue monitoring dashboard
+// Bull Board queue monitoring dashboard. It has no login of its own, so it is only
+// available while developing and is never mounted in production.
 try {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Queue dashboard is disabled in production");
+  }
   const bullBoardAdapter = new ExpressAdapter();
   bullBoardAdapter.setBasePath("/admin/queues");
   createBullBoard({
@@ -103,7 +117,10 @@ try {
 
 // Setup API routes
 app.use("/api/v1", router);
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
+// The API reference lists every route, so it is only served while developing.
+if (process.env.NODE_ENV !== "production") {
+  app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
+}
 // health check
 app.get("/health", async (req, res) => {
   try {

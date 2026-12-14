@@ -1,7 +1,9 @@
 // datasource and generator setup
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  url       = env("DATABASE_URL")
+  // Migrations need a direct connection. The pooled one cannot take the advisory lock.
+  directUrl = env("DIRECT_URL")
 }
 
 generator client {
@@ -49,6 +51,7 @@ enum OutboxStatus {
   PROCESSING
   SENT
   FAILED
+  ABANDONED
 }
 enum PaymentStatus {
   PENDING
@@ -71,6 +74,12 @@ model User {
   phoneNumber String?
   dateOfBirth DateTime?
   address     String?
+  // Billing details remembered from the last checkout, used to fill the form for a returning customer.
+  country          String?
+  city             String?
+  state            String?
+  postalCode       String?
+  mailingListOptIn Boolean @default(false)
   status      UserStatus @default(ACTIVE)
 
   role UserRole @default(USER)
@@ -149,11 +158,19 @@ model CatalogItem {
   category     Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   title        String
   slug         String      @unique
+  // Client-facing item number (e.g. "401", "065"). Shown in shop lists and receipt emails.
+  itemNumber   String?     @unique
   mediaType    MediaType   @default(VIDEO)
   subtitle     String?
   description  String?     @db.Text
   imageUrl     String?
   price        Float?
+  // When isOnSale is true, salePrice is charged instead of price.
+  // DB CHECK constraints (see migration 20261111000100) enforce: salePrice set and lower than price.
+  isOnSale     Boolean     @default(false)
+  salePrice    Float?
+  // Free text shown on the item page, e.g. "Approx. 4 hours".
+  length       String?
   buyUrl       String?
   orderItems   OrderItem[]
   displayOrder Int         @default(0)
@@ -164,6 +181,28 @@ model CatalogItem {
   @@map("catalog_items")
 }
 
+// Events shown on the public /events page. Times are stored in UTC; `timezone` is the
+// IANA zone the event is announced in (the client works in Pacific time).
+model Event {
+  id          String   @id @default(cuid())
+  title       String
+  slug        String   @unique
+  // Stored as UTC instants. Admins enter, and visitors see, Pacific time.
+  startsAt    DateTime
+  endsAt      DateTime
+  // Short text for the list; when empty the list shows the start of `description`.
+  excerpt     String?  @db.Text
+  description String?  @db.Text
+  // Optional join link; shown in the event's pop-up when present.
+  zoomLink    String?
+  isPublished Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isPublished, startsAt])
+  @@map("events")
+}
+
 model Order {
   id                String           @id @default(cuid())
   orderNumber       Int?             @unique @default(autoincrement())
@@ -171,6 +210,16 @@ model Order {
   user              User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
   customerEmail     String
   customerName      String?
+  // Billing details typed at checkout (customerName is "firstName lastName").
+  firstName         String?
+  lastName          String?
+  phone             String?
+  country           String?
+  city              String?
+  state             String?
+  postalCode        String?
+  comment           String?
+  mailingListOptIn  Boolean          @default(false)
   status            OrderStatus      @default(PENDING)
   totalAmount       Float
   currency          String           @default("USD")
@@ -178,12 +227,17 @@ model Order {
   providerSessionId String?
   items             OrderItem[]
   payments          Payment[]
-  downloadTokens    DownloadToken[]
   paidAt            DateTime?
+  // Set when the client marks the links as emailed (status FULFILLED).
+  fulfilledAt       DateTime?
+  fulfilledById     String?
+  fulfillmentNote   String?
+  events            OrderEvent[]
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
   @@index([customerEmail])
+  @@index([status, paidAt])
   @@index([status])
   @@index([providerSessionId])
   @@index([status, createdAt])
@@ -196,13 +250,14 @@ model OrderItem {
   
   catalogItemId  String?
   catalogItem    CatalogItem? @relation(fields: [catalogItemId], references: [id], onDelete: SetNull)
-  downloadTokens DownloadToken[]  
   itemTitle      String       
   itemNumber     String?     
   unitPrice      Float        
   quantity       Int          @default(1)
   deliveryUrl    String?      
   createdAt      DateTime     @default(now())
+  @@index([orderId])
+  @@index([catalogItemId])
   @@map("order_items")
 }
 model Payment {
@@ -218,6 +273,7 @@ model Payment {
   rawPayload         Json?          
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
+  @@index([orderId])
   @@map("payments")
 }
 model WebhookEvent {
@@ -247,19 +303,6 @@ model IdempotencyKey {
   @@index([expiresAt])
   @@map("idempotency_keys")
 }
-model DownloadToken {
-  id            String     @id @default(cuid())
-  orderId       String
-  order         Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  orderItemId   String?
-  orderItem     OrderItem? @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
-  tokenHash     String     @unique
-  expiresAt     DateTime
-  downloadsLeft Int
-  createdAt     DateTime   @default(now())
-  @@index([orderId])
-  @@map("download_tokens")
-}
 model OutboxEvent {
   id          String       @id @default(cuid())
   type        String
@@ -278,3 +321,155 @@ model OutboxEvent {
   @@map("outbox_events")
 }
 
+enum BlogMediaType {
+  AUDIO
+  VIDEO
+  PDF
+}
+
+model BlogPost {
+  id          String        @id @default(cuid())
+  title       String
+  slug        String        @unique
+  subtitle    String?
+  // Paragraphs are separated by a blank line.
+  description String        @db.Text
+  mediaType   BlogMediaType @default(AUDIO)
+  coverUrl    String?
+  // An uploaded file's address, or a pasted YouTube / Vimeo / direct link.
+  mediaUrl    String?
+  // Free text such as "24:18".
+  duration    String?
+  publishedAt DateTime      @default(now())
+  isPublished Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([isPublished, publishedAt])
+  @@map("blog_posts")
+}
+
+enum OrderEventType {
+  PAID
+  LINKS_SENT
+  LINKS_UNSENT
+  REFUNDED
+  NOTE_ADDED
+  EMAIL_SENT
+  EMAIL_FAILED
+}
+
+// One timeline per order: who did what, and when. AuditLog stays for logins.
+model OrderEvent {
+  id        String         @id @default(cuid())
+  orderId   String
+  order     Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  type      OrderEventType
+  // null = the system did it (webhook, worker)
+  actorId   String?
+  meta      Json?
+  createdAt DateTime       @default(now())
+
+  @@index([orderId, createdAt])
+  @@map("order_events")
+}
+
+// Private admin note about a customer. A customer is a lower-cased email address.
+model CustomerNote {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  note        String   @db.Text
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("customer_notes")
+}
+
+enum AlertType {
+  LINK_OVERDUE
+  ORDER_STUCK_PENDING
+  EMAIL_FAILED
+  PAYMENT_MISMATCH
+  DISPUTE_OR_REFUND
+  WEBHOOK_FAILING
+  NO_SALES
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model Alert {
+  id               String        @id @default(cuid())
+  type             AlertType
+  severity         AlertSeverity
+  // One row per live problem, e.g. "LINK_OVERDUE:<orderId>".
+  dedupeKey        String        @unique
+  orderId          String?
+  message          String
+  meta             Json?
+  status           AlertStatus   @default(OPEN)
+  firstSeenAt      DateTime      @default(now())
+  lastSeenAt       DateTime      @default(now())
+  resolvedAt       DateTime?
+  acknowledgedById String?
+  notifiedAt       DateTime?
+
+  @@index([status, severity])
+  @@map("alerts")
+}
+
+// A single row (id = "default") holding the thresholds the client can change.
+model AlertSetting {
+  id                  String  @id @default("default")
+  linkOverdueHours    Int     @default(12)
+  pendingStuckMinutes Int     @default(30)
+  noSalesDays         Int     @default(0)
+  notifyEmail         String?
+
+  @@map("alert_settings")
+}
+
+// Everyone who ticked "add me to the mailing list" at checkout.
+model MailingListSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  firstName String?
+  lastName  String?
+  source    String   @default("checkout")
+  createdAt DateTime @default(now())
+
+  @@map("mailing_list_subscribers")
+}
+
+// People who signed up on /free-gift. sentAt stays empty until an admin has sent them the gifts.
+model FreeGiftSignup {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  firstName    String
+  lastName     String
+  createdAt    DateTime  @default(now())
+  sentAt       DateTime?
+  sentByEmail  String?
+  // Set while an email is being sent, so two clicks (or two admins) cannot send it twice.
+  sendingAt    DateTime?
+  sendAttempts Int       @default(0)
+  lastError    String?
+  // Double opt-in: the gift and the mailing list only follow once the person clicks the link in the
+  // confirmation email. Only a hash of the link's token is stored.
+  confirmedAt      DateTime?
+  confirmTokenHash String?   @unique
+  confirmSentAt    DateTime?
+
+  @@index([sentAt, createdAt])
+  @@index([confirmedAt])
+  @@map("free_gift_signups")
+}

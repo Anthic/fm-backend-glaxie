@@ -5,6 +5,8 @@ import request from "supertest";
 vi.mock("../src/app/middlewares/rateLimiter", () => ({
   loginLimiter: (_req: any, _res: any, next: any) => next(),
   otpLimiter: (_req: any, _res: any, next: any) => next(),
+  registerLimiter: (_req: any, _res: any, next: any) => next(),
+  freeGiftLimiter: (_req: any, _res: any, next: any) => next(),
   apiLimiter: (_req: any, _res: any, next: any) => next(),
   checkoutRateLimiter: (_req: any, _res: any, next: any) => next(),
   orderStatusRateLimiter: (_req: any, _res: any, next: any) => next(),
@@ -21,6 +23,7 @@ vi.mock("../src/app/modules/Auth/auth.service", () => ({
     forgetPassword: vi.fn(),
     resetPassword: vi.fn(),
     changePassword: vi.fn(),
+    changeEmail: vi.fn(),
     logOutUser: vi.fn(),
   },
 }));
@@ -300,42 +303,87 @@ describe("Auth Routes Integration Tests", () => {
     });
   });
 
-  // ── 8. POST /api/v1/auth/logout ─────────────────────────────────────────────
-  describe("POST /api/v1/auth/logout", () => {
-    it("should return 401 if unauthenticated", async () => {
-      const response = await request(app).post("/api/v1/auth/logout");
-
-      expect(response.status).toBe(401);
-    });
-
-    it("should return 200, clear token cookie, and invoke logOutUser when authenticated", async () => {
-      vi.mocked(jwtHelpers.verifyToken).mockReturnValue({
-        id: "user-123",
-        email: "user@example.com",
-        role: "USER",
-      });
-
+  // ── 7b. POST /api/v1/auth/change-email ──────────────────────────────────────
+  describe("POST /api/v1/auth/change-email", () => {
+    const asRole = (role: "ADMIN" | "USER") => {
+      vi.mocked(jwtHelpers.verifyToken).mockReturnValue({ id: "u1", email: `${role}@example.com`, role } as any);
       vi.mocked(prisma.user.findUnique).mockResolvedValue({
-        id: "user-123",
-        email: "user@example.com",
-        role: "USER",
+        id: "u1",
+        email: `${role}@example.com`,
+        role,
         status: "ACTIVE",
       } as any);
+    };
 
+    it("returns 401 without a token", async () => {
+      const res = await request(app)
+        .post("/api/v1/auth/change-email")
+        .send({ currentPassword: "pw", newEmail: "new@shop.com" });
+      expect(res.status).toBe(401);
+    });
+
+    it("returns 403 for a customer account", async () => {
+      asRole("USER");
+      const res = await request(app)
+        .post("/api/v1/auth/change-email")
+        .set("Authorization", "Bearer t")
+        .send({ currentPassword: "pw", newEmail: "new@shop.com" });
+      expect(res.status).toBe(403);
+      expect(AuthServices.changeEmail).not.toHaveBeenCalled();
+    });
+
+    it("returns 400 for an invalid email", async () => {
+      asRole("ADMIN");
+      const res = await request(app)
+        .post("/api/v1/auth/change-email")
+        .set("Authorization", "Bearer t")
+        .send({ currentPassword: "pw", newEmail: "not-an-email" });
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 200 for an admin and passes a lowercase email", async () => {
+      asRole("ADMIN");
+      vi.mocked(AuthServices.changeEmail).mockResolvedValue(undefined);
+      const res = await request(app)
+        .post("/api/v1/auth/change-email")
+        .set("Authorization", "Bearer t")
+        .send({ currentPassword: "pw", newEmail: "New@Shop.com" });
+      expect(res.status).toBe(200);
+      expect(AuthServices.changeEmail).toHaveBeenCalledWith(
+        "u1",
+        { currentPassword: "pw", newEmail: "new@shop.com" },
+        expect.any(Object)
+      );
+    });
+  });
+
+  // ── 8. POST /api/v1/auth/logout ─────────────────────────────────────────────
+  // Logout is identified by the refresh cookie, not the access token, so it still works after
+  // the 15-minute access token has expired (otherwise the cookie would sign the person back in).
+  describe("POST /api/v1/auth/logout", () => {
+    it("should return 200 and clear the cookie even without an access token", async () => {
       vi.mocked(AuthServices.logOutUser).mockResolvedValue(undefined);
 
       const response = await request(app)
         .post("/api/v1/auth/logout")
-        .set("Authorization", "Bearer valid-jwt-token")
         .set("Cookie", ["token=mock-refresh-token"]);
 
       expect(response.status).toBe(200);
       expect(response.body.success).toBe(true);
       expect(AuthServices.logOutUser).toHaveBeenCalledWith(
-        "user-123",
         "mock-refresh-token",
         expect.any(Object)
       );
+      expect(String(response.headers["set-cookie"])).toContain("token=;");
+    });
+
+    it("should still succeed when there is no cookie at all", async () => {
+      vi.mocked(AuthServices.logOutUser).mockResolvedValue(undefined);
+
+      const response = await request(app).post("/api/v1/auth/logout");
+
+      expect(response.status).toBe(200);
+      expect(AuthServices.logOutUser).toHaveBeenCalledWith(undefined, expect.any(Object));
     });
   });
 });
