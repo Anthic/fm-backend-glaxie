@@ -12,3 +12,4 @@ coverage
 .agent
 .client-requirements
 config.bat
+.env
