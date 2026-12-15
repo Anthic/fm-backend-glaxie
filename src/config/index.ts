@@ -26,6 +26,7 @@ export default {
     app_pass: env.APP_PASS,
     smtp_host: env.SMTP_HOST,
     smtp_port: Number(env.SMTP_PORT),
+    smtp_connect_host: env.SMTP_CONNECT_HOST,
     smtp_secure: env.SMTP_SECURE ? env.SMTP_SECURE === "true" : Number(env.SMTP_PORT) === 465,
     from_name: env.APP_NAME,
     order_copy_email: env.ORDER_COPY_EMAIL,
@@ -59,6 +60,7 @@ export default {
     host: env.REDIS_HOST,
     port: Number(env.REDIS_PORT),
     password: env.REDIS_PASSWORD,
+    tls: env.REDIS_TLS === "true",
   },
   super_admin: {
     email: env.SUPER_ADMIN_EMAIL,

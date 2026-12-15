@@ -1,3 +1,4 @@
+import { diagnoseSmtp } from "../../../utils/smtpDiagnose";
 import ApiError from "../../../errors/ApiErrors";
 import { Request, Response } from "express";
 import httpStatus from "http-status";
@@ -81,6 +82,16 @@ const sendTestEmail = catchAsync(async (req: Request, res: Response) => {
     success: true,
     message: `Test receipt sent to ${to}. Check the inbox and the spam folder.`,
     data: null,
+  });
+});
+
+const diagnoseEmail = catchAsync(async (_req: Request, res: Response) => {
+  const results = await diagnoseSmtp();
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Mail server connection check finished.",
+    data: results,
   });
 });
 
@@ -234,6 +245,7 @@ export const OrderAdminController = {
   getEmails,
   retryEmail,
   sendTestEmail,
+  diagnoseEmail,
   abandonEmail,
   exportCustomers,
   getOverview,

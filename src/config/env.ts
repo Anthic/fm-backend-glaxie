@@ -24,6 +24,8 @@ const EnvSchema = z.object({
   REDIS_HOST: z.string().default("127.0.0.1"),
   REDIS_PORT: z.string().default("6379"),
   REDIS_PASSWORD: z.string().optional(),
+  // "true" for hosted Redis that needs TLS (e.g. Upstash, rediss://).
+  REDIS_TLS: z.enum(["true", "false"]).optional().or(z.literal("")),
 
   // Email (optional for startup)
   EMAIL: z.string().email().optional().or(z.literal("")),
@@ -31,6 +33,9 @@ const EnvSchema = z.object({
   // SMTP server (e.g. cPanel mail). When SMTP_HOST is empty, Gmail is used with EMAIL / APP_PASS.
   SMTP_HOST: z.string().optional().or(z.literal("")),
   SMTP_PORT: z.string().default("465"),
+  // Optional: connect here instead of SMTP_HOST (e.g. 127.0.0.1 when the mail server is on the same machine).
+  // SMTP_HOST is still used as the certificate name.
+  SMTP_CONNECT_HOST: z.string().optional().or(z.literal("")),
   // "true" = implicit TLS (port 465). Default: true only for port 465.
   SMTP_SECURE: z.enum(["true", "false"]).optional().or(z.literal("")),
   // Sender display name used in emails (shown to buyers)

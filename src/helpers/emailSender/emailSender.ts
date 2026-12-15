@@ -41,10 +41,13 @@ const emailSender = async (
   const transporter = nodemailer.createTransport(
     smtpHost
       ? {
-          host: smtpHost,
+          host: (config.emailSender.smtp_connect_host || "").trim() || smtpHost,
           port: config.emailSender.smtp_port,
           secure: config.emailSender.smtp_secure,
           auth: { user, pass },
+          // When connecting by IP/localhost, still check the certificate against the real mail name.
+          tls: { servername: smtpHost },
+          connectionTimeout: 15000,
         }
       : { service: "gmail", auth: { user, pass } }
   );

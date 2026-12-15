@@ -202,8 +202,8 @@ const getAdminList = async (
   const [rows, total] = await Promise.all([
     prisma.freeGiftSignup.findMany({
       where,
-      // Oldest waiting first, so nobody is forgotten at the bottom.
-      orderBy: [{ createdAt: filter.status === "sent" ? "desc" : "asc" }, { id: "asc" }],
+      // Waiting lists: oldest first, so nobody is forgotten. "Sent" and "All": newest first, so a new sign-up is seen at once.
+      orderBy: [{ createdAt: filter.status === "sent" || filter.status === "all" ? "desc" : "asc" }, { id: "asc" }],
       skip: (pagination.page - 1) * pagination.limit,
       take: pagination.limit,
       select: {

@@ -4,6 +4,7 @@ const redisClient = new Redis({
   host: config.redis.host,
   port: config.redis.port,
   password: config.redis.password || undefined,
+  ...(config.redis.tls ? { tls: {} } : {}),
   maxRetriesPerRequest: null,
   retryStrategy: (times) => {
     const delay = Math.min(times * 50, 2000);
