@@ -35,5 +35,12 @@ router.post(
   FreeGiftController.sendMany
 );
 router.post("/admin/:id/send", auth(UserRole.ADMIN), FreeGiftController.sendOne);
+router.post(
+  "/admin/delete",
+  auth(UserRole.ADMIN),
+  validateRequest(FreeGiftValidation.bulkDeleteValidationSchema),
+  FreeGiftController.removeMany
+);
+router.delete("/admin/:id", auth(UserRole.ADMIN), FreeGiftController.removeOne);
 
 export const FreeGiftRoutes = router;

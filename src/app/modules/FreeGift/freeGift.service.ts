@@ -321,4 +321,14 @@ const sendSingle = async (id: string, adminEmail: string) => {
   return result;
 };
 
-export const FreeGiftService = { signup, sendConfirmation, confirm, sendAutomatically, exportCsv, getAdminList, getSummary, sendSingle, sendMany };
+/**
+ * Admin delete: removes the sign-ups for good, so the same address can sign up again. The mailing list is a
+ * separate list and is left alone. Ids that no longer exist are simply skipped.
+ */
+const removeMany = async (ids: string[]): Promise<{ deleted: number }> => {
+  const { count } = await prisma.freeGiftSignup.deleteMany({ where: { id: { in: ids } } });
+  logger.info(`Free gift sign-ups deleted by admin: ${count}`);
+  return { deleted: count };
+};
+
+export const FreeGiftService = { signup, sendConfirmation, confirm, sendAutomatically, exportCsv, getAdminList, getSummary, sendSingle, sendMany, removeMany };

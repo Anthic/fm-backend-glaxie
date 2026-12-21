@@ -26,6 +26,8 @@ const EnvSchema = z.object({
   REDIS_PASSWORD: z.string().optional(),
   // "true" for hosted Redis that needs TLS (e.g. Upstash, rediss://).
   REDIS_TLS: z.enum(["true", "false"]).optional().or(z.literal("")),
+  // Cloudflare Turnstile secret key for the /free-gift form. When empty the check is skipped.
+  TURNSTILE_SECRET_KEY: z.string().optional().or(z.literal("")),
 
   // Email (optional for startup)
   EMAIL: z.string().email().optional().or(z.literal("")),

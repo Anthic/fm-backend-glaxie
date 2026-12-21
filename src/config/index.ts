@@ -21,6 +21,9 @@ export default {
     refresh_token_secret: env.REFRESH_TOKEN_SECRET,
     refresh_token_expires_in: env.REFRESH_TOKEN_EXPIRES_IN,
   },
+  turnstile: {
+    secret_key: (env.TURNSTILE_SECRET_KEY || "").trim(),
+  },
   emailSender: {
     email: env.EMAIL,
     app_pass: env.APP_PASS,

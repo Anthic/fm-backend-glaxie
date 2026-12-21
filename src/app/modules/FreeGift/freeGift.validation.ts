@@ -17,6 +17,10 @@ const signup = z
       .toLowerCase()
       .email("Enter a valid email address")
       .max(254, "Email is too long"),
+    // Bot traps filled in by the form on /free-gift (see the controller). People never see the first.
+    contactRef: z.string().max(200).optional(),
+    openedMs: z.number().finite().optional(),
+    turnstileToken: z.string().max(2048).optional(),
   })
   .strip();
 
@@ -46,10 +50,25 @@ const bulkSendValidationSchema = z.object({
     .strip(),
 });
 
+const MAX_DELETE = 100;
+
+const bulkDeleteValidationSchema = z.object({
+  body: z
+    .object({
+      ids: z
+        .array(z.string().min(1).max(40))
+        .min(1, "Pick at least one request")
+        .max(MAX_DELETE, `Delete at most ${MAX_DELETE} requests at a time`),
+    })
+    .strip(),
+});
+
 export const FreeGiftValidation = {
   signupValidationSchema,
   confirmValidationSchema,
   adminListQuerySchema,
   bulkSendValidationSchema,
+  bulkDeleteValidationSchema,
   MAX_BULK,
+  MAX_DELETE,
 };

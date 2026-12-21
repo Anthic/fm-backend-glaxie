@@ -1,4 +1,5 @@
 import net from "net";
+import os from "os";
 import config from "../config";
 
 export interface ISmtpCheck {
@@ -38,6 +39,21 @@ export const diagnoseSmtp = async (): Promise<ISmtpCheck[]> => {
   if (connectHost) add(connectHost, port);
   add("127.0.0.1", 465);
   add("127.0.0.1", 587);
+  add("127.0.0.1", 25);
+  add("::1", 465);
+  add("::1", 587);
   add(host, 587);
+  add(host, 25);
+  // cPanel Web Apps run in a container; the host mail server is reachable at this name from inside it.
+  add("host.containers.internal", 465);
+  add("host.containers.internal", 587);
+  // This machine's own addresses (behind NAT the mail server may listen on the inside address only).
+  const own = Object.values(os.networkInterfaces())
+    .flat()
+    .filter((i): i is os.NetworkInterfaceInfo => !!i && !i.internal && i.family === "IPv4")
+    .map((i) => i.address);
+  for (const ip of own) for (const p of [465, 587, 25]) add(ip, p);
+  // Proves the server can reach the internet on a mail port at all.
+  add("smtp.gmail.com", 465);
   return Promise.all(Array.from(targets.values()).map(([h, p]) => tryConnect(h, p)));
 };

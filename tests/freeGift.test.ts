@@ -240,3 +240,28 @@ describe("free gift service", () => {
     expect(mail).not.toHaveBeenCalled();
   });
 });
+
+describe("free gift admin delete", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("deletes the chosen sign-ups for good and leaves the mailing list alone", async () => {
+    const list = (prisma as unknown as { mailingListSubscriber: { deleteMany?: ReturnType<typeof vi.fn> } }).mailingListSubscriber;
+    db.deleteMany = vi.fn().mockResolvedValue({ count: 2 });
+    const r = await FreeGiftService.removeMany(["a", "b"]);
+    expect(r).toEqual({ deleted: 2 });
+    expect(db.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["a", "b"] } } });
+    expect(list.deleteMany).toBeUndefined();
+  });
+
+  it("an id that no longer exists is skipped, not an error", async () => {
+    db.deleteMany = vi.fn().mockResolvedValue({ count: 0 });
+    expect(await FreeGiftService.removeMany(["gone"])).toEqual({ deleted: 0 });
+  });
+
+  it("validates the delete list: 1 to 100 ids", () => {
+    const parse = (ids: string[]) => FreeGiftValidation.bulkDeleteValidationSchema.safeParse({ body: { ids } });
+    expect(parse([]).success).toBe(false);
+    expect(parse(["a"]).success).toBe(true);
+    expect(parse(Array.from({ length: 101 }, (_, i) => `i${i}`)).success).toBe(false);
+  });
+});
