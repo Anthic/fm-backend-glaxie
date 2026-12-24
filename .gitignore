@@ -11,4 +11,3 @@ coverage
 !.env.docker.example
 .agent
 .client-requirements
-config.bat
